@@ -2,6 +2,7 @@ package unit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -41,7 +42,7 @@ func (stubCache) Get(string) ([]byte, error)              { return []byte("ok"),
 // stubAws implements only the AwsService method the health check uses.
 type stubAws struct{ service.AwsService }
 
-func (stubAws) ListBuckets() ([]s3types.Bucket, error) { return nil, nil }
+func (stubAws) ListBuckets(context.Context) ([]s3types.Bucket, error) { return nil, nil }
 
 // TestHealthCheck_Degraded verifies the real contract: when MinIO (a core
 // dependency) is unreachable, the endpoint reports degraded with 503 even
@@ -71,7 +72,10 @@ func TestHealthCheck_Degraded(t *testing.T) {
 // TestUploadImage_InvalidForm verifies UploadImage rejects a non-multipart
 // body before touching storage (returns 400 "File Not Found!").
 func TestUploadImage_InvalidForm(t *testing.T) {
-	h := handler.NewImage(deadMinio(t), stubAws{}, service.NewArchive(stubAws{}), &service.ImageService{})
+	cl := deadMinio(t)
+	archive := service.NewArchive(stubAws{})
+	mirror := service.NewArchiveMirror(service.MinioStore{Client: cl}, archive, 1, 1)
+	h := handler.NewImage(cl, archive, service.NewObjectDeleter(cl, archive), mirror, &service.ImageService{})
 
 	req := httptest.NewRequest("POST", "/upload", bytes.NewBuffer([]byte(`{}`)))
 	req.Header.Set("Content-Type", "application/json")

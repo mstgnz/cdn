@@ -159,10 +159,21 @@ components:
               description: Detailed MinIO upload result
             awsUpload:
               type: string
-              description: AWS upload status
+              description: >-
+                Archive copy status: "Archive Queued" (copied in the background
+                after this response), "Archive Failed queue full" or "Archive
+                Failed shutting down" (copied later by the backfill catch-up), or
+                empty when the archive is off or the bucket is out of scope
             awsResult:
               type: string
-              description: Detailed AWS upload result
+              description: Same value as awsUpload
+            archiveLink:
+              type: string
+              description: >-
+                Where the archive copy is stored, as s3://<archive bucket>/<key>.
+                Present only when the archive is on and the bucket is in scope.
+                The bucket is private, so this is a location for records, not a
+                public URL; link stays the URL to serve the file.
             imageName:
               type: string
               description: Generated file name
@@ -383,7 +394,8 @@ paths:
       description: |
         Deletes a file from the specified bucket.
         - Requires authentication
-        - Can optionally delete from AWS S3 as well
+        - Also deletes the archived copy when the archive is on, first; if that
+          fails the file is kept and the request answers 500
       tags:
         - File
       security:
@@ -406,10 +418,11 @@ paths:
         - name: aws_delete
           in: query
           required: false
+          deprecated: true
           schema:
             type: boolean
             default: false
-          description: Whether to delete from AWS S3 as well
+          description: Ignored. The archived copy is always deleted.
       responses:
         "200":
           description: File deleted successfully
@@ -425,6 +438,8 @@ paths:
           description: Bucket-scoped token used for a different bucket
         "404":
           description: File not found
+        "500":
+          description: The file could not be deleted; it is kept, retry the request
   /{bucket}/w:{width}/h:{height}/{path}:
     get:
       summary: Get resized image
@@ -484,7 +499,8 @@ paths:
       description: |
         Deletes multiple files in a single request.
         - Requires authentication
-        - Can optionally delete from AWS S3
+        - Also deletes each archived copy when the archive is on, as the
+          single delete does
         - Returns individual status for each file
       tags:
         - File
@@ -513,7 +529,8 @@ paths:
                   minItems: 1
                 aws_delete:
                   type: boolean
-                  description: Whether to delete from AWS S3 as well
+                  deprecated: true
+                  description: Ignored. The archived copy is always deleted.
                   default: false
       responses:
         "200":
@@ -538,8 +555,9 @@ paths:
                           type: boolean
                         error:
                           type: string
-                        aws_error:
-                          type: string
+                          description: >-
+                            "invalid object key" or "File could not be deleted";
+                            a file that could not be deleted is kept
         "400":
           description: Invalid request
         "401":

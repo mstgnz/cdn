@@ -26,6 +26,7 @@ import (
 	"github.com/mstgnz/cdn/pkg/config"
 	"github.com/mstgnz/cdn/pkg/filetype"
 	"github.com/mstgnz/cdn/pkg/httpx"
+	"github.com/mstgnz/cdn/pkg/observability"
 	"github.com/mstgnz/cdn/pkg/validator"
 	"github.com/mstgnz/cdn/pkg/worker"
 	"github.com/mstgnz/cdn/service"
@@ -43,11 +44,22 @@ type Image interface {
 
 type image struct {
 	minioClient  *minio.Client
-	awsService   service.AwsService
 	archive      service.Archive
+	deleter      objectDeleter
+	mirror       archiveQueue
 	imageService *service.ImageService
 	workerPool   *worker.Pool
 	batchProc    *batch.BatchProcessor
+}
+
+// objectDeleter removes an object from MinIO and from the archive.
+type objectDeleter interface {
+	Delete(ctx context.Context, bucket, key string) error
+}
+
+// archiveQueue hands a stored upload to the archive mirror without waiting.
+type archiveQueue interface {
+	Enqueue(bucket, key string) service.MirrorStatus
 }
 
 // ImageProcessRequest represents an image processing request
@@ -109,56 +121,45 @@ func acquireOptimizeSlot() func() {
 	return func() { <-optimizeSem }
 }
 
-// archiveObject copies a freshly stored object into the cold tier and reports
-// what happened, as a string suitable for the upload response.
+// queueArchive hands a stored upload to the archive mirror and reports it for
+// the upload response: a status, and the s3:// location of the archived copy.
+// Both are empty when the archive is off or the bucket is out of scope, so a
+// MinIO-only deployment answers exactly as before.
 //
-// Archiving is not opt-in. It used to be, through an `aws_upload` form field,
-// which meant a caller that forgot the flag left the only copy of the object in
-// MinIO. That was survivable while MinIO held everything forever; it stops being
-// survivable the moment the retention job starts removing local copies. So when
-// the archive is configured, every upload is archived, and when it is not, this
-// does nothing at all and says nothing about it.
-//
-// A failure here does not fail the upload. The object is already durably in
-// MinIO, and the retention job refuses to delete anything it cannot find in the
-// archive, so the worst case is that the object keeps occupying local disk until
-// the next successful archive attempt. Losing the upload over a transient S3
-// error would be the worse trade.
-//
-// body must be positioned at the start; callers that have already streamed it
-// elsewhere are responsible for rewinding, which is what rewindAndArchive is for.
-func (i image) archiveObject(ctx context.Context, bucket, objectName string, body io.Reader) string {
-	// Not configured, or configured to leave this bucket alone. Both are choices
-	// the operator made, so neither is worth a word in the response.
-	if i.archive == nil || !i.archive.InScope(bucket) {
-		return ""
+// Every in-scope upload is archived; it is not opt-in (`aws_upload` is ignored).
+// The copy runs after the response and reads the object back from MinIO, so the
+// archive gets exactly the stored bytes, resized or optimized ones included. A
+// copy that never happens (full queue, crash) leaves the object in MinIO only,
+// which is safe: nothing removes a local copy without a verified archived one,
+// and `backfill -since` copies it.
+func (i image) queueArchive(bucket, objectName string) (status, link string) {
+	if i.mirror == nil {
+		return "", ""
 	}
 
-	if err := i.archive.Put(ctx, bucket, objectName, body); err != nil {
-		log.Printf("archive: failed to store %s/%s: %v", bucket, objectName, err)
-		return fmt.Sprintf("Archive Failed %s", err.Error())
+	switch i.mirror.Enqueue(bucket, objectName) {
+	case service.MirrorQueued:
+		status = "Archive Queued"
+	case service.MirrorQueueFull:
+		status = "Archive Failed queue full"
+	case service.MirrorClosed:
+		status = "Archive Failed shutting down"
+	default:
+		return "", ""
 	}
-	return "Archive Successfully Uploaded"
+	if i.archive != nil {
+		link = i.archive.Location(bucket, objectName)
+	}
+	return status, link
 }
 
-// rewindAndArchive archives a reader that has already been consumed by the MinIO
-// upload.
-//
-// The rewind is the whole point. The previous code handed the *same* reader to
-// MinIO and then to S3, one after the other, with nothing in between: by the time
-// the S3 call ran the reader sat at EOF, so every object the archive received was
-// zero bytes. Nothing surfaced it because the upload still reported success and
-// nobody read the archive back.
-func (i image) rewindAndArchive(ctx context.Context, bucket, objectName string, body io.ReadSeeker) string {
-	if i.archive == nil || !i.archive.InScope(bucket) {
-		return ""
+// uploadResponse is the body of a successful single-file upload. archiveLink is
+// added only when there is one, so the response is unchanged without an archive.
+func uploadResponse(fields map[string]any, archiveLink string) map[string]any {
+	if archiveLink != "" {
+		fields["archiveLink"] = archiveLink
 	}
-
-	if _, err := body.Seek(0, io.SeekStart); err != nil {
-		log.Printf("archive: cannot rewind %s/%s: %v", bucket, objectName, err)
-		return fmt.Sprintf("Archive Failed %s", err.Error())
-	}
-	return i.archiveObject(ctx, bucket, objectName, body)
+	return fields
 }
 
 // resizeSem bounds concurrent ImageMagick decodes on the *read* path.
@@ -288,12 +289,17 @@ type BatchUploadRequest struct {
 // BatchDeleteRequest represents the request body for batch deletions. Bucket is
 // optional for the same reason as UploadUrlRequest.Bucket.
 type BatchDeleteRequest struct {
-	Bucket    string   `json:"bucket"`
-	Files     []string `json:"files" validate:"required,min=1"`
-	AWSDelete bool     `json:"aws_delete"`
+	Bucket string   `json:"bucket"`
+	Files  []string `json:"files" validate:"required,min=1"`
+
+	// AWSDelete is accepted and ignored: a delete always removes the archived
+	// copy too, because GET would otherwise keep serving it.
+	//
+	// Deprecated: has no effect.
+	AWSDelete bool `json:"aws_delete"`
 }
 
-func NewImage(minioClient *minio.Client, awsService service.AwsService, archive service.Archive, imageService *service.ImageService) Image {
+func NewImage(minioClient *minio.Client, archive service.Archive, deleter objectDeleter, mirror archiveQueue, imageService *service.ImageService) Image {
 	// Initialize worker pool with 5 workers
 	workerConfig := worker.DefaultConfig()
 	workerConfig.Workers = 5
@@ -302,8 +308,9 @@ func NewImage(minioClient *minio.Client, awsService service.AwsService, archive 
 
 	img := &image{
 		minioClient:  minioClient,
-		awsService:   awsService,
 		archive:      archive,
+		deleter:      deleter,
+		mirror:       mirror,
 		imageService: imageService,
 		workerPool:   wp,
 	}
@@ -714,11 +721,9 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 	url = strings.TrimSuffix(url, "/")
 	link := url + "/" + bucket + "/" + objectName
 
-	// Archive. The reader has just been drained by the MinIO upload, so it has to
-	// be rewound before the archive sees it.
-	archiveResult := i.rewindAndArchive(ctx, bucket, objectName, fileBuffer)
+	archiveResult, archiveLink := i.queueArchive(bucket, objectName)
 
-	return service.Response(w, http.StatusCreated, true, "success", map[string]any{
+	return service.Response(w, http.StatusCreated, true, "success", uploadResponse(map[string]any{
 		"minioUpload": fmt.Sprintf("Minio Successfully Uploaded size %d", fileSize),
 		"minioResult": minioResult,
 		"awsUpload":   archiveResult,
@@ -726,7 +731,7 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 		"imageName":   imageName,
 		"objectName":  objectName,
 		"link":        link,
-	})
+	}, archiveLink))
 }
 
 func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
@@ -851,10 +856,9 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 	url = strings.TrimSuffix(url, "/")
 	link := url + "/" + req.Bucket + "/" + objectName
 
-	// Archive. contentReader was drained by the MinIO upload above.
-	archiveResult := i.rewindAndArchive(ctx, req.Bucket, objectName, contentReader)
+	archiveResult, archiveLink := i.queueArchive(req.Bucket, objectName)
 
-	return service.Response(w, http.StatusCreated, true, "success", map[string]any{
+	return service.Response(w, http.StatusCreated, true, "success", uploadResponse(map[string]any{
 		"minioUpload": fmt.Sprintf("Minio Successfully Uploaded size %d", minioResult.Size),
 		"minioResult": minioResult,
 		"awsUpload":   archiveResult,
@@ -862,7 +866,7 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 		"imageName":   randomName + "." + extension,
 		"objectName":  objectName,
 		"link":        link,
-	})
+	}, archiveLink))
 }
 
 // DeleteImage handles image deletion
@@ -875,7 +879,6 @@ func (i image) DeleteImage(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return bucketForbidden(w)
 	}
-	awsDelete := httpx.Param(r, "aws_delete") == "true"
 	object := httpx.Param(r, "*")
 
 	if len(bucket) == 0 || len(object) == 0 {
@@ -892,25 +895,19 @@ func (i image) DeleteImage(w http.ResponseWriter, r *http.Request) error {
 		return service.Response(w, http.StatusBadRequest, false, "Bucket Not Found On Minio!", "")
 	}
 
-	// Check if the bucket exists on AWS S3 if required
-	if awsDelete && !i.awsService.BucketExists(bucket) {
-		return service.Response(w, http.StatusBadRequest, false, "Bucket Not Found On Aws S3!", "")
-	}
-
-	// Remove object from Minio
-	if err := i.minioClient.RemoveObject(ctx, bucket, object, minio.RemoveObjectOptions{}); err != nil {
-		return service.Response(w, http.StatusInternalServerError, false, err.Error(), "")
-	}
-
-	// Remove object from AWS S3 if required
-	if awsDelete {
-		if err := i.awsService.DeleteObjects(bucket, []string{object}); err != nil {
-			return service.Response(w, http.StatusInternalServerError, false, err.Error(), "")
-		}
+	// Both tiers, archive first: a file deleted only from MinIO would keep being
+	// served from the archive.
+	if err := i.deleter.Delete(ctx, bucket, object); err != nil {
+		log.Printf("delete %q in %q: %v", object, bucket, err)
+		return service.Response(w, http.StatusInternalServerError, false, errDeleteFailed, "")
 	}
 
 	return service.Response(w, http.StatusOK, true, "File Successfully Deleted", "")
 }
+
+// errDeleteFailed is what a client sees when a delete fails; the cause, which
+// can name the archive bucket and key, goes to the log only.
+const errDeleteFailed = "File could not be deleted"
 
 // ResizeImage handles image resizing using worker pool
 func (i *image) ResizeImage(w http.ResponseWriter, r *http.Request) error {
@@ -1095,6 +1092,13 @@ func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 		sem <- struct{}{}
 		go func(file *multipart.FileHeader) {
 			defer func() { <-sem; wg.Done() }()
+			// Outside the HTTP recoverer: a panic here would end the process.
+			defer func() {
+				if rec := recover(); rec != nil {
+					observability.LogPanic("batch upload", rec)
+					resultChan <- map[string]any{"filename": file.Filename, "success": false, "error": "internal error"}
+				}
+			}()
 
 			result := make(map[string]any)
 			result["filename"] = file.Filename
@@ -1181,17 +1185,11 @@ func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 				return
 			}
 
-			// Archive. Unlike the single-file paths this one always did rewind
-			// before handing the reader over, so only the destination changes.
-			var archiveReader io.Reader
-			if payload != nil {
-				archiveReader = bytes.NewReader(payload)
-			} else {
-				_, _ = fileContent.Seek(0, io.SeekStart)
-				archiveReader = fileContent
-			}
-			if msg := i.archiveObject(context.Background(), bucketName, objectName, archiveReader); msg != "" {
+			if msg, archiveLink := i.queueArchive(bucketName, objectName); msg != "" {
 				result["archive"] = msg
+				if archiveLink != "" {
+					result["archive_link"] = archiveLink
+				}
 			}
 
 			result["success"] = true
@@ -1251,11 +1249,6 @@ func (i *image) BatchDelete(w http.ResponseWriter, r *http.Request) error {
 		return service.Response(w, http.StatusBadRequest, false, "Bucket not found", nil)
 	}
 
-	// Check AWS bucket if needed
-	if req.AWSDelete && !i.awsService.BucketExists(req.Bucket) {
-		return service.Response(w, http.StatusBadRequest, false, "AWS bucket not found", nil)
-	}
-
 	results := make([]map[string]any, 0)
 	var wg sync.WaitGroup
 	resultChan := make(chan map[string]any, len(req.Files))
@@ -1266,24 +1259,28 @@ func (i *image) BatchDelete(w http.ResponseWriter, r *http.Request) error {
 		sem <- struct{}{}
 		go func(filename string) {
 			defer func() { <-sem; wg.Done() }()
+			// Outside the HTTP recoverer: a panic here would end the process.
+			defer func() {
+				if rec := recover(); rec != nil {
+					observability.LogPanic("batch delete", rec)
+					resultChan <- map[string]any{"filename": filename, "success": false, "error": errDeleteFailed}
+				}
+			}()
 
 			result := make(map[string]any)
 			result["filename"] = filename
 
-			// Delete from MinIO
-			err := i.minioClient.RemoveObject(context.Background(), req.Bucket, filename, minio.RemoveObjectOptions{})
-			if err != nil {
+			// Both tiers, archive first, exactly as the single delete does.
+			if err := i.deleter.Delete(context.Background(), req.Bucket, filename); err != nil {
 				result["success"] = false
-				result["error"] = err.Error()
+				if errors.Is(err, service.ErrUnsafeObjectKey) {
+					result["error"] = "invalid object key"
+				} else {
+					log.Printf("batch delete %q in %q: %v", filename, req.Bucket, err)
+					result["error"] = errDeleteFailed
+				}
 				resultChan <- result
 				return
-			}
-
-			// Delete from AWS if requested
-			if req.AWSDelete {
-				if err := i.awsService.DeleteObjects(req.Bucket, []string{filename}); err != nil {
-					result["aws_error"] = err.Error()
-				}
 			}
 
 			result["success"] = true

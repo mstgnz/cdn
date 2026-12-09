@@ -19,7 +19,7 @@ import (
 // paths under test reject the request before any MinIO call, so the nil client
 // is never dereferenced.
 func newImageApp() http.Handler {
-	h := NewImage(nil, service.NewAwsService(), service.NewArchive(service.NewAwsService()), &service.ImageService{})
+	h := newTestImage(nil, &service.ImageService{})
 	return testRouter(func(r chi.Router) {
 		r.Method(http.MethodPost, "/upload", httpx.Handler(h.UploadImage))
 		r.Method(http.MethodPost, "/resize", httpx.Handler(h.ResizeImage))

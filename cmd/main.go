@@ -143,6 +143,7 @@ func main() {
 	// of the process. Nothing here changes behaviour; it only reports.
 	if archive.Enabled() {
 		go func() {
+			defer observability.RecoverGoroutine("archive destination check")
 			checkCtx, cancelCheck := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancelCheck()
 
@@ -185,8 +186,15 @@ func main() {
 		logger.Warn().Err(err).Msg("cache service unavailable at boot; it will reconnect on its own when Redis accepts connections")
 	}
 
+	// Uploads reach the archive through this queue, after their response. Each
+	// replica has its own; what a crash loses is copied by `backfill -since`.
+	archiveMirror := service.NewArchiveMirror(objectStore, archive,
+		config.GetEnvAsIntOrDefault("ARCHIVE_MIRROR_QUEUE", 1000),
+		config.GetEnvAsIntOrDefault("ARCHIVE_MIRROR_WORKERS", 4))
+	archiveMirror.Start()
+
 	// Initialize handlers
-	imageHandler = handler.NewImage(minioClient, awsService, archive, imageService)
+	imageHandler = handler.NewImage(minioClient, archive, service.NewObjectDeleter(minioClient, archive), archiveMirror, imageService)
 	awsHandler = handler.NewAwsHandler(awsService)
 	minioHandler = handler.NewMinioHandler(minioClient)
 	wsHandler = handler.NewWebSocketHandler(statsService)
@@ -273,6 +281,11 @@ func main() {
 		logger.Error().Err(err).Msg("Server shutdown failed")
 	}
 
+	// After the server, so no upload can queue behind the drain.
+	if err := archiveMirror.Shutdown(shutdownCtx); err != nil {
+		logger.Warn().Err(err).Msg("archive mirror did not finish; run backfill -since to copy what was left")
+	}
+
 	// Close other connections
 	if cacheService != nil {
 		if err := cacheService.Close(); err != nil {
@@ -285,6 +298,8 @@ func main() {
 
 // watchEnvChanges monitors .env file changes with context support
 func watchEnvChanges(ctx context.Context, done chan bool) {
+	defer observability.RecoverGoroutine("env watcher")
+
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		log.Fatalf("Failed to create watcher: %v", err)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/mstgnz/cdn/pkg/httpx"
+	"github.com/mstgnz/cdn/pkg/observability"
 	"github.com/mstgnz/cdn/service"
 )
 
@@ -89,6 +90,7 @@ func (h *webSocketHandler) HandleWebSocket(w http.ResponseWriter, r *http.Reques
 	// the old handler ignored whatever the client sent.
 	go func() {
 		defer cancel()
+		defer observability.RecoverGoroutine("websocket read")
 		for {
 			if _, _, err := c.Read(ctx); err != nil {
 				return

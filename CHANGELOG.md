@@ -4,6 +4,59 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A delete removes the archived copy too.** With the archive on, `DELETE
+  /{bucket}/*` and `/batch/delete` removed only the MinIO copy, and GET then
+  served the file from the archive, so a deleted file stayed public. Both now
+  delete the archived copy first and the MinIO copy second. If the archive
+  delete fails, the file is kept whole and the request answers 500 with "File
+  could not be deleted" (the cause goes to the log only); a retry converges.
+  `aws_delete` is ignored. `/batch/delete` now refuses traversal-shaped names
+  with "invalid object key", as the single delete already did. The archive
+  credentials need `s3:DeleteObject`, or every delete fails this way.
+- **S3 calls are bounded and share connections.** One S3 client is built at boot
+  and reused; before, every call built its own client and opened a new TLS
+  connection. A response that has not started 30 seconds after the request was
+  sent is abandoned, and `/health` passes its own short deadline to S3.
+- **backfill no longer counts already-archived objects as uploaded.**
+- **backfill never reports Complete with a bucket left out.** A bucket whose
+  archive destination was unreachable now holds the resume point at its start
+  and makes the run exit non-zero; before, the run skipped it, said Complete and
+  the next `-resume` passed it by. A run stopped by `-limit` or a signal also
+  ends its MinIO listing instead of leaving that goroutine blocked.
+- **A panic in background work no longer ends the API process.** The upload
+  mirror, batch upload and batch delete items, `POST /archive` items, the
+  retention sweep, the resize worker pool, the websocket reader, the archive
+  check at boot and the `.env` watcher recover and log the panic with its stack
+  (`event=goroutine.panic`). The affected item reports a failure; a resize job
+  that panics answers 500 and is not retried.
+
+### Added
+
+- **Every upload is mirrored to the archive in the background.** The copy no
+  longer runs inside the upload request: a bounded queue per replica
+  (`ARCHIVE_MIRROR_QUEUE`, default 1000; `ARCHIVE_MIRROR_WORKERS`, default 4)
+  re-reads the stored object from MinIO and copies it, and drains on shutdown.
+  `awsResult` and `awsUpload` say `Archive Queued`, or why the copy was not
+  queued; the upload succeeds either way. A weekly `backfill -apply -since
+  <a week ago>` copies anything a full queue or a crash left behind. The mirror
+  never deletes from the archive: a file deleted while its copy is in flight
+  keeps that S3 copy, logged with its `s3://` location (`archived_copy`) for
+  removal by hand. Undoing it automatically would also undo a `POST /archive`
+  eviction and destroy the only copy.
+- **`archiveLink` in upload responses**: where the archived copy is stored, as
+  `s3://<archive bucket>/<key>` (`archive_link` per batch item). Present only
+  when the archive is on and the bucket is in scope, so responses without an
+  archive are unchanged. `link` stays the URL to store and serve.
+- **backfill date range and resume.** `-since` and `-before` take UTC days and
+  select by last-modified time, half-open. The first SIGINT or SIGTERM lets
+  running transfers finish and prints a resume point; `-resume <bucket>/<key>`
+  continues after it. `timeout -s INT 11h backfill -apply ...` makes a run that
+  stops itself cleanly. A dry run prints `dry-run-resume`, never to be given to
+  an `-apply` run. An object that left MinIO during its copy is counted as
+  `vanished` with a `NOTE` naming its S3 copy.
+
 ### Changed
 
 - **`MINIO_IMAGE` names the MinIO server image repository.** quay.io now answers

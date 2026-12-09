@@ -94,6 +94,25 @@ type Archive interface {
 	// Not gated by scope, for the same reason reads are not: the case this exists
 	// for includes pulling back a bucket that was removed from the scope.
 	Walk(ctx context.Context, bucket string, fn func(key string, size int64) error) error
+
+	// Location names where an object is (or will be) archived, as an s3:// URI.
+	// Empty when the archive is disabled. It makes no call and proves nothing
+	// about whether the copy exists yet.
+	Location(bucket, object string) string
+}
+
+// ArchiveEraser is an Archive that can also delete an archived copy.
+//
+// Kept off Archive on purpose: retention and tiering hold a plain Archive, so
+// they structurally cannot remove anything from the archive. Only an explicit
+// delete request reaches for Remove, through ObjectDeleter.
+type ArchiveEraser interface {
+	Archive
+
+	// Remove deletes the archived copy of one object. A key the archive does not
+	// hold is not an error. Like reads, it is not gated by the archive scope, so a
+	// bucket dropped from the scope can still have its archived objects deleted.
+	Remove(ctx context.Context, bucket, object string) error
 }
 
 var (
@@ -139,7 +158,7 @@ type archive struct {
 // archive is a property of the deployment, and re-deciding it per upload would
 // let a transient credential problem silently drop objects that the retention
 // job later expects to find.
-func NewArchive(aws AwsService) Archive {
+func NewArchive(aws AwsService) ArchiveEraser {
 	a := &archive{
 		aws:     aws,
 		enabled: archiveConfigured(),
@@ -380,6 +399,26 @@ func (a *archive) Walk(ctx context.Context, bucket string, fn func(key string, s
 		}
 		return fn(key, size)
 	})
+}
+
+func (a *archive) Location(bucket, object string) string {
+	if !a.enabled {
+		return ""
+	}
+	s3Bucket, s3Key := a.resolve(bucket, object)
+	return "s3://" + s3Bucket + "/" + s3Key
+}
+
+func (a *archive) Remove(ctx context.Context, bucket, object string) error {
+	if !a.enabled {
+		return ErrArchiveDisabled
+	}
+
+	s3Bucket, s3Key := a.resolve(bucket, object)
+	if err := a.aws.S3DeleteObject(ctx, s3Bucket, s3Key); err != nil {
+		return fmt.Errorf("archive remove %s/%s: %w", s3Bucket, s3Key, err)
+	}
+	return nil
 }
 
 func (a *archive) Stat(ctx context.Context, bucket, object string) (int64, error) {

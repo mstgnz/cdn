@@ -49,7 +49,11 @@
      `AWS_REGION` is missing; `archive disabled by ARCHIVE_ENABLED` means someone
      turned it off deliberately.
    - A bucket outside `ARCHIVE_ONLY_BUCKETS` is skipped silently by design.
-   - Uploads report the outcome in the `awsUpload` field of the response.
+   - Uploads report the outcome in the `awsUpload` field of the response. The
+     copy runs after the response, so `Archive Queued` means queued, not stored.
+     A failed copy logs `archive mirror: copy failed` with the bucket and key;
+     `Archive Failed queue full` means `ARCHIVE_MIRROR_QUEUE` was full. Either way
+     the weekly `backfill -apply -since <date>` copies it.
 
 7. **Retention runs but frees nothing**
    - Expected on an existing deployment: objects uploaded before the archive
@@ -68,7 +72,13 @@
    - `is not reachable` means the destination S3 bucket does not exist. Nothing
      creates it for you; the command prints the `aws s3api` invocation to run.
      With `ARCHIVE_BUCKET` unset this is usually S3's global bucket namespace:
-     ordinary names are already taken by other accounts.
+     ordinary names are already taken by other accounts. The run then exits
+     non-zero and its resume point stays at that bucket's start.
+
+10. **`DELETE` answers 500 `File could not be deleted`**
+   - The archive copy could not be removed, so nothing was removed. The log line
+     `delete "<key>" in "<bucket>"` carries the S3 error.
+   - `AccessDenied` means the archive credentials lack `s3:DeleteObject`.
 
 9. **A file downloads instead of rendering, or renders as text**
    - Content types are sniffed from the bytes, not taken from the upload.

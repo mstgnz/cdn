@@ -32,7 +32,7 @@ func TestGetImageUnsafeKeyServesPlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := NewImage(nil, service.NewAwsService(), service.NewArchive(service.NewAwsService()), &service.ImageService{})
+	h := newTestImage(nil, &service.ImageService{})
 	app := testRouter(func(r chi.Router) {
 		r.Method(http.MethodGet, "/{bucket}/*", httpx.Handler(h.GetImage))
 	})

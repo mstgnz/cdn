@@ -110,7 +110,7 @@ func TestGetImage_Integration(t *testing.T) {
 	})
 
 	imageSvc := &service.ImageService{MinioClient: cl}
-	h := NewImage(cl, service.NewAwsService(), service.NewArchive(service.NewAwsService()), imageSvc)
+	h := newTestImage(cl, imageSvc)
 	app := testRouter(func(r chi.Router) {
 		r.Method(http.MethodGet, "/{bucket}/*", httpx.Handler(h.GetImage))
 	})

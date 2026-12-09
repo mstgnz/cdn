@@ -37,13 +37,30 @@ type fakeStore struct {
 	contents map[string][]byte
 	openErr  error
 	putErr   error
+	statErr  error
 }
 
+// errFakeNoSuchKey is what minio-go returns for a missing object, so code that
+// tells "gone" from "unreachable" sees the same error here as in production.
+var errFakeNoSuchKey = minio.ErrorResponse{Code: "NoSuchKey", Message: "The specified key does not exist."}
+
 func (f *fakeStore) StatObject(_ context.Context, bucket, object string, _ minio.StatObjectOptions) (minio.ObjectInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.statErr != nil {
+		return minio.ObjectInfo{}, f.statErr
+	}
 	if body, ok := f.contents[bucket+"/"+object]; ok {
 		return minio.ObjectInfo{Key: object, Size: int64(len(body))}, nil
 	}
-	return minio.ObjectInfo{}, errors.New("object not found")
+	return minio.ObjectInfo{}, errFakeNoSuchKey
+}
+
+// deleteContent removes an object the way a concurrent DELETE would.
+func (f *fakeStore) deleteContent(bucket, object string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.contents, bucket+"/"+object)
 }
 
 func (f *fakeStore) PutObject(_ context.Context, bucket, object string, r io.Reader, _ int64, _ minio.PutObjectOptions) (minio.UploadInfo, error) {
@@ -81,9 +98,11 @@ func (f *fakeStore) OpenObject(_ context.Context, bucket, object string) (io.Rea
 	if f.openErr != nil {
 		return nil, f.openErr
 	}
+	f.mu.Lock()
 	body, ok := f.contents[bucket+"/"+object]
+	f.mu.Unlock()
 	if !ok {
-		return nil, errors.New("object not found")
+		return nil, errFakeNoSuchKey
 	}
 	return io.NopCloser(bytes.NewReader(body)), nil
 }
@@ -117,6 +136,8 @@ func (f *fakeStore) RemoveObject(_ context.Context, bucket, object string, _ min
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removed = append(f.removed, bucket+"/"+object)
+	// Keep real state: a removed object is gone for StatObject and OpenObject.
+	delete(f.contents, bucket+"/"+object)
 	return nil
 }
 
@@ -130,9 +151,10 @@ func (f *fakeStore) removedKeys() []string {
 	return out
 }
 
-// fakeArchive answers Stat from a fixed table. Note that Archive has no delete
-// method at all: the retention job structurally cannot remove an archived copy,
-// which is a stronger guarantee than a test could give.
+// fakeArchive answers Stat from a fixed table. Archive itself has no delete
+// method, so the retention job, which holds an Archive, structurally cannot
+// remove an archived copy. Remove exists only so the same fake can stand in for
+// the ArchiveEraser that explicit deletes use.
 type fakeArchive struct {
 	mu sync.Mutex
 
@@ -155,6 +177,36 @@ type fakeArchive struct {
 	// key exists, but nothing arrived. It is the exact shape the size check has
 	// to catch before anything is deleted locally.
 	putCorrupts bool
+
+	removed   []string
+	removeErr error
+
+	// onPut runs after a successful Put, to stage what happens to the source
+	// while a copy is in flight (a concurrent delete).
+	onPut func(bucket, object string)
+}
+
+func (f *fakeArchive) Location(bucket, object string) string {
+	if !f.enabled {
+		return ""
+	}
+	return "s3://" + bucket + "/" + object
+}
+
+func (f *fakeArchive) Remove(_ context.Context, bucket, object string) error {
+	if !f.enabled {
+		return ErrArchiveDisabled
+	}
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := bucket + "/" + object
+	f.removed = append(f.removed, key)
+	delete(f.sizes, key)
+	delete(f.bodies, key)
+	return nil
 }
 
 func (f *fakeArchive) Enabled() bool { return f.enabled }
@@ -217,7 +269,6 @@ func (f *fakeArchive) Put(_ context.Context, bucket, object string, body io.Read
 		return err
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.sizes == nil {
 		f.sizes = map[string]int64{}
 	}
@@ -227,7 +278,27 @@ func (f *fakeArchive) Put(_ context.Context, bucket, object string, body io.Read
 		f.sizes[bucket+"/"+object] = int64(len(b))
 	}
 	f.putBodies = append(f.putBodies, string(b))
+	onPut := f.onPut
+	f.mu.Unlock()
+
+	if onPut != nil {
+		onPut(bucket, object)
+	}
 	return nil
+}
+
+// removedKeys and putKeys return the recorded calls under the lock, for tests
+// that read them while workers may still be running.
+func (f *fakeArchive) removedKeys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.removed...)
+}
+
+func (f *fakeArchive) putCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.putBodies)
 }
 
 // Open serves from bodies when a test seeded them (restore cases) and otherwise

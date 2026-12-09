@@ -10,6 +10,7 @@ import (
 
 	"github.com/mstgnz/cdn/pkg/config"
 	"github.com/mstgnz/cdn/pkg/httpx"
+	"github.com/mstgnz/cdn/pkg/observability"
 	"github.com/mstgnz/cdn/pkg/validator"
 	"github.com/mstgnz/cdn/service"
 )
@@ -146,6 +147,13 @@ func (h *archiveHandler) archiveAll(bucket string, files []string, evict bool) [
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			// Outside the HTTP recoverer: a panic here would end the process.
+			defer func() {
+				if rec := recover(); rec != nil {
+					observability.LogPanic("archive batch", rec)
+					results[idx] = map[string]any{"file": file, "status": string(service.TierFailed), "error": "internal error"}
+				}
+			}()
 
 			entry := map[string]any{"file": file}
 

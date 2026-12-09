@@ -34,9 +34,18 @@ type fakeAws struct {
 	headBucket    string
 	headBucketErr error
 
+	deleteBucket string
+	deleteKey    string
+	deleteErr    error
+
 	// createdBucket stays empty unless something calls a create, which is the
 	// point: nothing should.
 	createdBucket string
+}
+
+func (f *fakeAws) S3DeleteObject(_ context.Context, bucket, key string) error {
+	f.deleteBucket, f.deleteKey = bucket, key
+	return f.deleteErr
 }
 
 func (f *fakeAws) S3HeadBucket(_ context.Context, bucket string) error {
@@ -424,6 +433,111 @@ func TestArchiveReadResolvesToTheSameLocationAsWrite(t *testing.T) {
 				t.Fatalf("archived to %q but read from %q: the upload URL would 404 once MinIO no longer has the object", wroteTo, readFrom)
 			}
 		})
+	}
+}
+
+// A delete that resolves to a different location than the write leaves the
+// archived copy behind, and the read fallback then keeps serving a deleted file.
+func TestArchiveRemoveDeletesWhereWriteWrote(t *testing.T) {
+	const bucket, object = "unit-test-bucket", "docs/2026/123/a1b2c3.jpg"
+
+	for _, archiveBucket := range []string{"", "cold-store"} {
+		t.Run("ARCHIVE_BUCKET="+archiveBucket, func(t *testing.T) {
+			enableArchiveEnv(t)
+			t.Setenv("ARCHIVE_BUCKET", archiveBucket)
+
+			f := &fakeAws{}
+			a := NewArchive(f)
+
+			if err := a.Put(context.Background(), bucket, object, strings.NewReader("bytes")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			if err := a.Remove(context.Background(), bucket, object); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+
+			wrote := f.putBucket + "|" + f.putKey
+			deleted := f.deleteBucket + "|" + f.deleteKey
+			if wrote != deleted {
+				t.Fatalf("archived to %q but deleted %q", wrote, deleted)
+			}
+		})
+	}
+}
+
+// The archive link handed to applications names exactly where Put writes, in both
+// layouts, so it can be used with `aws s3 cp` if the CDN itself is gone.
+func TestArchiveLocationNamesWhereWriteWrites(t *testing.T) {
+	cases := []struct {
+		archiveBucket string
+		want          string
+	}{
+		{"", "s3://unit-test-bucket/docs/2026/x.jpg"},
+		{"unit-test-archive", "s3://unit-test-archive/unit-test-bucket/docs/2026/x.jpg"},
+	}
+	for _, tc := range cases {
+		t.Run("ARCHIVE_BUCKET="+tc.archiveBucket, func(t *testing.T) {
+			enableArchiveEnv(t)
+			t.Setenv("ARCHIVE_BUCKET", tc.archiveBucket)
+			f := &fakeAws{}
+			a := NewArchive(f)
+
+			if err := a.Put(context.Background(), "unit-test-bucket", "docs/2026/x.jpg", strings.NewReader("b")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			if got := a.Location("unit-test-bucket", "docs/2026/x.jpg"); got != tc.want {
+				t.Fatalf("Location = %q, want %q", got, tc.want)
+			}
+			if wrote := "s3://" + f.putBucket + "/" + f.putKey; wrote != tc.want {
+				t.Fatalf("Put wrote %q but Location names %q", wrote, tc.want)
+			}
+		})
+	}
+
+	t.Run("disabled", func(t *testing.T) {
+		enableArchiveEnv(t)
+		t.Setenv("ARCHIVE_ENABLED", "false")
+		if got := NewArchive(&fakeAws{}).Location("photos", "cat.jpg"); got != "" {
+			t.Fatalf("a disabled archive named a location: %q", got)
+		}
+	})
+}
+
+// A bucket dropped from ARCHIVE_ONLY_BUCKETS can still hold archived copies, and
+// deleting one of its objects must reach them.
+func TestArchiveRemoveIgnoresTheScope(t *testing.T) {
+	enableArchiveEnv(t)
+	t.Setenv("ARCHIVE_ONLY_BUCKETS", "photos")
+	f := &fakeAws{}
+
+	if err := NewArchive(f).Remove(context.Background(), "videos", "clip.mp4"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if f.deleteKey != "clip.mp4" {
+		t.Fatalf("out-of-scope object was not deleted from the archive: key %q", f.deleteKey)
+	}
+}
+
+func TestArchiveRemoveRefusesWhenDisabled(t *testing.T) {
+	enableArchiveEnv(t)
+	t.Setenv("ARCHIVE_ENABLED", "false")
+	f := &fakeAws{}
+
+	if err := NewArchive(f).Remove(context.Background(), "photos", "cat.jpg"); !errors.Is(err, ErrArchiveDisabled) {
+		t.Fatalf("want ErrArchiveDisabled, got %v", err)
+	}
+	if f.deleteKey != "" {
+		t.Fatalf("a disabled archive still called S3: key %q", f.deleteKey)
+	}
+}
+
+func TestArchiveRemoveKeepsTheUnderlyingError(t *testing.T) {
+	enableArchiveEnv(t)
+	denied := errors.New("AccessDenied")
+
+	err := NewArchive(&fakeAws{deleteErr: denied}).Remove(context.Background(), "photos", "cat.jpg")
+	if !errors.Is(err, denied) {
+		t.Fatalf("underlying error was lost: %v", err)
 	}
 }
 

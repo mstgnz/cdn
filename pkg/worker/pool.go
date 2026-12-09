@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -10,6 +11,10 @@ import (
 	"github.com/mstgnz/cdn/pkg/observability"
 	"github.com/rs/zerolog"
 )
+
+// ErrJobPanicked is a job's error when its task panicked. It is not retried: a
+// panic on given input repeats.
+var ErrJobPanicked = errors.New("job panicked")
 
 // Job represents a task to be processed
 type Job struct {
@@ -147,11 +152,15 @@ func (p *Pool) runJob(job Job, id int) {
 	start := time.Now()
 
 	for retries <= p.maxRetries {
-		err = job.Task()
+		err = runTask(job)
 		duration := time.Since(start).Seconds()
 
 		if err == nil {
 			observability.WorkerJobProcessingDuration.WithLabelValues("success").Observe(duration)
+			break
+		}
+		if errors.Is(err, ErrJobPanicked) {
+			observability.WorkerJobProcessingDuration.WithLabelValues("failure").Observe(duration)
 			break
 		}
 
@@ -180,4 +189,16 @@ func (p *Pool) runJob(job Job, id int) {
 
 	// Update queue size metric
 	observability.WorkerPoolQueueSize.Set(float64(len(p.jobQueue)))
+}
+
+// runTask turns a panic in the task into ErrJobPanicked, so the worker lives on
+// and the waiting caller gets an answer.
+func runTask(job Job) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			observability.LogPanic("worker pool job "+job.ID, rec)
+			err = ErrJobPanicked
+		}
+	}()
+	return job.Task()
 }

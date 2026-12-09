@@ -121,24 +121,32 @@ func (r *Retention) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				stats, err := r.RunOnce(ctx, time.Now())
-				ev := r.logger.Info()
-				if err != nil {
-					ev = r.logger.Error().Err(err)
-				}
-				ev.
-					Int("scanned", stats.Scanned).
-					Int("eligible", stats.Eligible).
-					Int("deleted", stats.Deleted).
-					Int64("bytes_freed", stats.BytesFreed).
-					Int("not_archived", stats.NotArchived).
-					Int("size_mismatch", stats.SizeMismatch).
-					Int("errors", stats.Errors).
-					Bool("dry_run", r.dryRun).
-					Msg("retention pass complete")
+				r.pass(ctx)
 			}
 		}
 	}()
+}
+
+// pass runs one sweep and logs it. A panic ends this pass only; the next tick
+// runs again.
+func (r *Retention) pass(ctx context.Context) {
+	defer observability.RecoverGoroutine("retention pass")
+
+	stats, err := r.RunOnce(ctx, time.Now())
+	ev := r.logger.Info()
+	if err != nil {
+		ev = r.logger.Error().Err(err)
+	}
+	ev.
+		Int("scanned", stats.Scanned).
+		Int("eligible", stats.Eligible).
+		Int("deleted", stats.Deleted).
+		Int64("bytes_freed", stats.BytesFreed).
+		Int("not_archived", stats.NotArchived).
+		Int("size_mismatch", stats.SizeMismatch).
+		Int("errors", stats.Errors).
+		Bool("dry_run", r.dryRun).
+		Msg("retention pass complete")
 }
 
 // RunOnce performs a single sweep. now is a parameter rather than a call to
@@ -213,6 +221,9 @@ func (r *Retention) RunOnce(ctx context.Context, now time.Time) (RetentionStats,
 
 // process handles one eligible object: verify, then delete if verified.
 func (r *Retention) process(ctx context.Context, bucket string, obj minio.ObjectInfo, c *retentionCounters) {
+	// A panic on one object must not stop the sweep or the process.
+	defer observability.RecoverGoroutine("retention object")
+
 	if !r.verifyArchived(ctx, bucket, obj, c) {
 		return
 	}

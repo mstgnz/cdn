@@ -74,6 +74,48 @@ func TestWorkerPool(t *testing.T) {
 		}
 	})
 
+	// One bad image must cost one failed request, not the process: the caller
+	// gets an error once, without retries, and the pool keeps working.
+	t.Run("panicking job", func(t *testing.T) {
+		attempts := 0
+		respChan := make(chan error, 1)
+		if err := pool.Submit(Job{
+			ID: "panics",
+			Task: func() error {
+				attempts++
+				panic("unit test panic")
+			},
+			Response: respChan,
+		}); err != nil {
+			t.Fatalf("failed to submit job: %v", err)
+		}
+
+		select {
+		case err := <-respChan:
+			if !errors.Is(err, ErrJobPanicked) {
+				t.Errorf("expected ErrJobPanicked, got %v", err)
+			}
+			if attempts != 1 {
+				t.Errorf("a panicking job ran %d times, want 1", attempts)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no response for a panicking job")
+		}
+
+		next := make(chan error, 1)
+		if err := pool.Submit(Job{ID: "after-panic", Task: func() error { return nil }, Response: next}); err != nil {
+			t.Fatalf("failed to submit job after the panic: %v", err)
+		}
+		select {
+		case err := <-next:
+			if err != nil {
+				t.Errorf("job after the panic failed: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("the pool stopped working after a panic")
+		}
+	})
+
 	t.Run("queue full", func(t *testing.T) {
 		// Occupy every worker with a job that blocks until released, so the
 		// queue cannot be drained while we fill it (otherwise this is timing

@@ -17,19 +17,29 @@ alone, exactly as before, and says so once at boot. Nothing warns, nothing fails
 ## How it works
 
 ```
-upload  ──► MinIO  ──► S3 (Glacier Instant Retrieval)
-                              ▲
-read    ──► MinIO ──miss──────┘   (streamed through, never copied back)
+upload  ──► MinIO ──► 201 ──► mirror queue ──► S3 (Glacier Instant Retrieval)
+                                                   ▲
+read    ──► MinIO ──miss───────────────────────────┘   (streamed through, never copied back)
+
+delete  ──► S3 copy removed ──► MinIO copy removed ──► 200
+            (fails: 500, both copies kept)
 
 retention ──► for each object older than the window:
                 archive has it, same size?  ──yes──► delete from MinIO
                                             ──no───► keep it, log why
 ```
 
-**Uploads** go to MinIO first and are mirrored to the archive afterwards. A failed
-mirror does not fail the upload: the object is already durable in MinIO, and
-losing an upload to a transient S3 error would be the worse trade. The failure is
-reported in the response and the object simply stays ineligible for retention.
+**Uploads** go to MinIO and answer at once. A small worker pool then copies the
+file to the archive in the background (`ARCHIVE_MIRROR_QUEUE`,
+`ARCHIVE_MIRROR_WORKERS`). The response says what happened in `awsUpload`
+(`Archive Queued`, `Archive Failed queue full`, `Archive Failed shutting down`) and
+names the future S3 copy in `archiveLink`. A full queue, a failed copy or a restart
+leaves the file in MinIO only, never lost; the weekly `backfill -since` run copies
+what was missed. Until then the object is ineligible for retention.
+
+**Deletes** remove the archived copy first and the MinIO copy second. If S3 refuses,
+the request answers 500 and both copies stay, so a retry is safe. See
+[Deleting](#deleting).
 
 **Reads** try MinIO and fall back to the archive. Objects are not copied back on
 the way out. Re-warming would let a single crawl of old content refill the disk
@@ -37,7 +47,8 @@ this feature exists to keep empty, and it would mean the retention job could no
 longer reason about age alone.
 
 **Retention** deletes local copies, and only ones the archive is confirmed to
-hold at a matching size. Nothing is ever deleted from the archive.
+hold at a matching size. Retention, the mirror, `backfill` and `POST /archive`
+never delete from the archive. Only `DELETE` does.
 
 ## Why Glacier Instant Retrieval
 
@@ -67,6 +78,8 @@ Two AWS billing rules matter when sizing this:
 | `ARCHIVE_ENABLED` | `true` | Off switch for deployments that have AWS credentials for other reasons |
 | `ARCHIVE_BUCKET` | empty | Empty means one S3 bucket per MinIO bucket, sharing names and keys. A name puts everything in that bucket under a `<minio-bucket>/` prefix |
 | `ARCHIVE_ONLY_BUCKETS` | empty | Empty means every bucket is archived. Comma-separated to narrow it |
+| `ARCHIVE_MIRROR_QUEUE` | `1000` | Uploads waiting for their background copy; beyond it an upload answers `Archive Failed queue full` |
+| `ARCHIVE_MIRROR_WORKERS` | `4` | Background copies running at once |
 | `RETENTION_ENABLED` | `false` | The retention job is opt-in |
 | `RETENTION_DRY_RUN` | `true` | Report what would be deleted without deleting it |
 | `RETENTION_DAYS` | `365` | Objects older than this are candidates |
@@ -172,15 +185,17 @@ through the endpoint is also fine, and is the right choice after a migration.
 Archiving applies to uploads made after it was switched on. Everything already in
 MinIO has no archived copy, and until it does, both the retention job and the
 `/archive` endpoint will correctly refuse to free any of it. The `backfill`
-command closes that gap once.
+command closes that gap once, and afterwards catches up on uploads the mirror
+missed.
 
-It **copies, it never moves.** There is no delete call in the program at all.
-Freeing space stays a separate, deliberate act performed afterwards.
+It **copies, it never moves.** There is no delete call in the program at all,
+neither for MinIO nor for S3. Freeing space stays a separate, deliberate act
+performed afterwards.
 
 It is also **safe to interrupt and rerun.** Each object is checked against the
 archive before being uploaded, so a rerun skips what is already done at the cost
-of one `HeadObject` per object. It keeps no state of its own: kill it, reboot the
-host, run it again next week.
+of one `HeadObject` per object. It keeps no state on disk: the resume point is
+printed, and you pass it back.
 
 ```bash
 # Report what would be uploaded. Changes nothing, transfers nothing.
@@ -191,13 +206,45 @@ docker compose exec api ./backfill -apply
 
 # One bucket, more concurrency, stop after a thousand objects to see how it goes.
 docker compose exec api ./backfill -apply -buckets photos -workers 16 -limit 1000
+
+# Only objects last modified before 2026 (UTC days, -before is exclusive).
+docker compose exec api ./backfill -apply -before 2026-01-01
+
+# A night's run that stops itself cleanly after 11 hours.
+docker compose exec api timeout -s INT 11h ./backfill -apply -before 2026-01-01
+
+# The next night: same flags plus the resume point the last run printed.
+docker compose exec api timeout -s INT 11h ./backfill -apply -before 2026-01-01 -resume 'photos/2024/05/x.jpg'
+
+# Weekly catch-up for uploads the mirror missed (full queue, restart).
+docker compose exec api ./backfill -apply -since 2026-12-02
 ```
+
+**Stopping.** The first `SIGINT` or `SIGTERM` stops feeding new objects and lets
+the running copies finish, so the resume point is exact; `timeout -s INT` sends
+exactly that. A second signal aborts the running copies, which is also safe: the
+next run checks them again.
+
+**Resuming.** Progress lines and the final report print a resume point. Every key
+at or before it is covered, so `-resume` continues after it without checking any
+of them again. A failed object holds the point just before it, and a bucket whose
+archive destination was unreachable holds it at that bucket's start, so the next
+run retries them; in both cases the run exits non-zero and never says
+`Complete`. Use the same `-buckets`, `-since` and `-before` as the run that printed
+the point. A dry run prints `dry-run-resume`: it uploaded nothing, so that point
+continues a dry run and must never be given to an `-apply` run.
 
 Progress is printed on an interval and the run ends with a summary:
 
 ```
-[4m12s] scanned=182400 uploaded=181902 skipped=498 failed=0 78.3 GiB  738 obj/s
+[4m12s] scanned=182400 uploaded=181902 skipped=498 gone=0 failed=0 outside=0 78.3 GiB  738 obj/s  resume='photos/2024/05/x.jpg'
 ```
+
+`outside` counts objects outside `-since`/`-before`; `gone` counts objects deleted
+between the listing and their copy. A `NOTE` line with an `s3://` location means
+an object left MinIO while it was being copied. If it was deleted rather than
+evicted by `POST /archive`, remove that S3 copy by hand (see
+[Deleting](#deleting)).
 
 ### What to expect at scale
 
@@ -214,6 +261,32 @@ serving live traffic.
 
 Run it inside a `screen` or `tmux` session, or with `nohup`. A run of this length
 should not be tied to an SSH connection.
+
+## Deleting
+
+`DELETE /{bucket}/{path}` and `DELETE /batch/delete` remove both copies: the S3
+copy first, then the MinIO copy. The order matters. If S3 refuses, the request
+answers 500 and nothing is removed, so the file is not left in S3 where the read
+fallback would keep serving it. The `aws_delete` parameter is ignored.
+
+Things to know before enabling it:
+
+- **IAM.** The archive credentials need `s3:DeleteObject` on the archive bucket.
+  Without it every delete answers 500.
+- **Billing.** Glacier Instant Retrieval bills 90 days minimum, so a file deleted
+  a week after upload still costs 90 days of storage. The delete request itself
+  is free.
+- **Versioning.** On a versioned S3 bucket a delete only adds a delete marker and
+  the bytes stay billed. Check the bucket's versioning setting before relying on
+  deletes to remove data.
+- **CDN cache.** Cloudflare can keep serving a deleted file for up to 30 days.
+- **One race is accepted.** A delete that lands while the mirror, `backfill` or
+  `POST /archive` is copying the same object leaves the new S3 copy behind, and
+  the read fallback keeps serving it. Undoing the copy automatically was tried and
+  dropped: an eviction by `POST /archive` looks the same from MinIO, and undoing
+  it would destroy the only copy. Each such case is logged with its `s3://`
+  location (`archived_copy` in the API log, a `NOTE` line in `backfill`) so it can
+  be removed by hand with `aws s3 rm`.
 
 ## Getting back out
 
@@ -302,4 +375,7 @@ The other cases, all tested:
 - Archive off → the job refuses to run at all. Retention without an archive is
   just deletion.
 - `Archive` has no delete method, so the job structurally cannot remove an
-  archived copy.
+  archived copy. The same holds for the upload mirror, `backfill` and
+  `POST /archive`: they are handed `Archive`. Only the delete path is handed
+  `ArchiveEraser`, the interface that adds `Remove`. A copy that races a delete is
+  therefore logged, never undone (`TestMirrorKeepsTheCopyOfAnObjectEvictedDuringIt`).

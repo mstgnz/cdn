@@ -74,6 +74,10 @@ type TierResult struct {
 	Outcome TierOutcome
 	Size    int64
 	Err     error
+
+	// Copied is true when an archive call uploaded the bytes itself, false when
+	// the archive already held them; TierArchivedKept covers both cases.
+	Copied bool
 }
 
 // VerifyReason explains a verification result in terms the caller can log or
@@ -215,6 +219,7 @@ func (t *Tiering) ArchiveKnownObject(ctx context.Context, bucket, key string, lo
 			res.Err = err
 			return res
 		}
+		res.Copied = true
 
 		// Re-verify against the archive rather than trusting the write. A short
 		// write, a truncated reader or a proxy that swallowed the body all produce

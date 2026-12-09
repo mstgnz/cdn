@@ -32,7 +32,7 @@ type mockAwsService struct {
 var _ service.AwsService = (*mockAwsService)(nil)
 
 func (m *mockAwsService) BucketExists(string) bool { return m.bucketExists }
-func (m *mockAwsService) ListBuckets() ([]s3types.Bucket, error) {
+func (m *mockAwsService) ListBuckets(context.Context) ([]s3types.Bucket, error) {
 	return m.listBuckets, m.listBucketsErr
 }
 func (m *mockAwsService) GlacierVaultList() *glacier.ListVaultsOutput { return m.vaultList }
@@ -69,7 +69,7 @@ func (m *mockAwsService) S3ListObjects(context.Context, string, string, func(str
 func (m *mockAwsService) S3GetObject(context.Context, string, string) (*s3.GetObjectOutput, error) {
 	return nil, nil
 }
-func (m *mockAwsService) DeleteObjects(string, []string) error { return nil }
+func (m *mockAwsService) S3DeleteObject(context.Context, string, string) error { return nil }
 
 func newAwsApp(mock service.AwsService) http.Handler {
 	h := NewAwsHandler(mock)

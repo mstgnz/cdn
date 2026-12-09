@@ -136,6 +136,25 @@ func TestArchiveObjectSkipsUploadWhenAlreadyArchived(t *testing.T) {
 	}
 }
 
+// The backfill counts transfers from Copied. A rerun over objects the archive
+// already holds must not report them as uploaded again.
+func TestArchiveKnownObjectReportsWhetherItCopied(t *testing.T) {
+	body := []byte("image bytes")
+	store := &fakeStore{contents: map[string][]byte{"photos/cat.jpg": body, "photos/dog.jpg": body}}
+	archive := &fakeArchive{enabled: true, sizes: map[string]int64{"photos/cat.jpg": int64(len(body))}}
+	tiering := newTestTiering(store, archive)
+
+	held := tiering.ArchiveKnownObject(context.Background(), "photos", "cat.jpg", int64(len(body)), false)
+	if held.Outcome != TierArchivedKept || held.Copied {
+		t.Fatalf("already archived: got %q copied=%v, want %q copied=false", held.Outcome, held.Copied, TierArchivedKept)
+	}
+
+	fresh := tiering.ArchiveKnownObject(context.Background(), "photos", "dog.jpg", int64(len(body)), false)
+	if fresh.Outcome != TierArchivedKept || !fresh.Copied {
+		t.Fatalf("new object: got %q copied=%v (err %v), want %q copied=true", fresh.Outcome, fresh.Copied, fresh.Err, TierArchivedKept)
+	}
+}
+
 // Absent from both tiers is a plain not-found, not a failure to investigate.
 func TestArchiveObjectReportsNotFound(t *testing.T) {
 	store := &fakeStore{contents: map[string][]byte{}}

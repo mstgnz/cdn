@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
@@ -39,20 +41,39 @@ type AwsService interface {
 	S3HeadBucket(ctx context.Context, bucketName string) error
 	S3ListObjects(ctx context.Context, bucketName, prefix string, fn func(key string, size int64) error) error
 	S3GetObject(ctx context.Context, bucketName, objectName string) (*s3.GetObjectOutput, error)
-	ListBuckets() ([]s3types.Bucket, error)
+	S3DeleteObject(ctx context.Context, bucketName, objectName string) error
+	ListBuckets(ctx context.Context) ([]s3types.Bucket, error)
 	BucketExists(bucketName string) bool
-	DeleteObjects(bucketName string, objectKeys []string) error
 	IsConnected() bool
 }
+
+// awsResponseHeaderTimeout bounds the wait for response headers after a request,
+// body included, has been fully written. Large uploads and downloads are not
+// capped by it; it stops a stalled endpoint from holding an upload or a read open.
+const awsResponseHeaderTimeout = 30 * time.Second
 
 type awsService struct {
 	cfg aws.Config
 	cb  *circuitbreaker.CircuitBreaker
+
+	// s3 is shared by every call. SDK clients are safe for concurrent use, and one
+	// client means one transport, so connections are reused instead of each call
+	// paying a new TLS handshake.
+	s3 *s3.Client
 }
 
 func NewAwsService() AwsService {
-	cfg, _ := config.LoadDefaultConfig(context.TODO(), config.WithCredentialsProvider(
-		credentials.NewStaticCredentialsProvider(cnf.GetEnvOrDefault("AWS_ACCESS_KEY_ID", ""), cnf.GetEnvOrDefault("AWS_SECRET_ACCESS_KEY", ""), "")))
+	// The SDK's default transport waits for response headers forever, and the
+	// upload mirror and the read fallback run without a deadline of their own.
+	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		tr.ResponseHeaderTimeout = awsResponseHeaderTimeout
+	})
+
+	cfg, _ := config.LoadDefaultConfig(context.TODO(),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
+			cnf.GetEnvOrDefault("AWS_ACCESS_KEY_ID", ""), cnf.GetEnvOrDefault("AWS_SECRET_ACCESS_KEY", ""), "")),
+		config.WithHTTPClient(httpClient),
+	)
 
 	cb := circuitbreaker.NewCircuitBreaker(
 		"aws-service",
@@ -65,6 +86,7 @@ func NewAwsService() AwsService {
 	return &awsService{
 		cfg: cfg,
 		cb:  cb,
+		s3:  s3.NewFromConfig(cfg),
 	}
 }
 
@@ -81,8 +103,7 @@ func NewAwsService() AwsService {
 // Two AWS billing rules are worth knowing before tuning this: objects under
 // 128 KB are billed as 128 KB, and deleting before 90 days is billed as 90 days.
 func (as *awsService) S3PutObject(ctx context.Context, bucketName string, objectName string, fileBuffer io.Reader) (*manager.UploadOutput, error) {
-	client := s3.NewFromConfig(as.cfg)
-	uploader := manager.NewUploader(client)
+	uploader := manager.NewUploader(as.s3)
 	return uploader.Upload(ctx, &s3.PutObjectInput{
 		Bucket:       aws.String(bucketName),
 		Key:          aws.String(objectName),
@@ -95,8 +116,7 @@ func (as *awsService) S3PutObject(ctx context.Context, bucketName string, object
 // is what makes deleting from MinIO safe: the retention job proves the archived
 // copy is there, and how large it is, before removing the local one.
 func (as *awsService) S3HeadObject(ctx context.Context, bucketName, objectName string) (*s3.HeadObjectOutput, error) {
-	client := s3.NewFromConfig(as.cfg)
-	return client.HeadObject(ctx, &s3.HeadObjectInput{
+	return as.s3.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(objectName),
 	})
@@ -109,8 +129,7 @@ func (as *awsService) S3HeadObject(ctx context.Context, bucketName, objectName s
 // scoped archive credential has no reason to hold. HeadBucket only needs access
 // to the one bucket being asked about.
 func (as *awsService) S3HeadBucket(ctx context.Context, bucketName string) error {
-	client := s3.NewFromConfig(as.cfg)
-	_, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucketName)})
+	_, err := as.s3.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucketName)})
 	return err
 }
 
@@ -121,8 +140,7 @@ func (as *awsService) S3HeadBucket(ctx context.Context, bucketName string) error
 // first result until the last page had been fetched. Returning an error from fn
 // stops the walk and surfaces here.
 func (as *awsService) S3ListObjects(ctx context.Context, bucketName, prefix string, fn func(key string, size int64) error) error {
-	client := s3.NewFromConfig(as.cfg)
-	paginator := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
+	paginator := s3.NewListObjectsV2Paginator(as.s3, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucketName),
 		Prefix: aws.String(prefix),
 	})
@@ -152,16 +170,25 @@ func (as *awsService) S3ListObjects(ctx context.Context, bucketName, prefix stri
 // Body and must close it. Glacier Instant Retrieval serves this like any other
 // S3 class, so there is no restore step and no job to poll.
 func (as *awsService) S3GetObject(ctx context.Context, bucketName, objectName string) (*s3.GetObjectOutput, error) {
-	client := s3.NewFromConfig(as.cfg)
-	return client.GetObject(ctx, &s3.GetObjectInput{
+	return as.s3.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(objectName),
 	})
 }
 
-func (as *awsService) ListBuckets() ([]s3types.Bucket, error) {
-	client := s3.NewFromConfig(as.cfg)
-	result, err := client.ListBuckets(context.TODO(), &s3.ListBucketsInput{})
+// S3DeleteObject removes one object. S3 answers a key it does not hold with
+// success too, so deleting twice, or deleting something never archived, is not
+// an error.
+func (as *awsService) S3DeleteObject(ctx context.Context, bucketName, objectName string) error {
+	_, err := as.s3.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(bucketName),
+		Key:    aws.String(objectName),
+	})
+	return err
+}
+
+func (as *awsService) ListBuckets(ctx context.Context) ([]s3types.Bucket, error) {
+	result, err := as.s3.ListBuckets(ctx, &s3.ListBucketsInput{})
 	var buckets []s3types.Bucket
 	if err == nil {
 		buckets = result.Buckets
@@ -170,26 +197,13 @@ func (as *awsService) ListBuckets() ([]s3types.Bucket, error) {
 }
 
 func (as *awsService) BucketExists(bucketName string) bool {
-	buckets, _ := as.ListBuckets()
+	buckets, _ := as.ListBuckets(context.Background())
 	for _, v := range buckets {
 		if *v.Name == bucketName {
 			return true
 		}
 	}
 	return false
-}
-
-func (as *awsService) DeleteObjects(bucketName string, objectKeys []string) error {
-	client := s3.NewFromConfig(as.cfg)
-	var objectIds []s3types.ObjectIdentifier
-	for _, key := range objectKeys {
-		objectIds = append(objectIds, s3types.ObjectIdentifier{Key: aws.String(key)})
-	}
-	_, err := client.DeleteObjects(context.TODO(), &s3.DeleteObjectsInput{
-		Bucket: aws.String(bucketName),
-		Delete: &s3types.Delete{Objects: objectIds},
-	})
-	return err
 }
 
 func (as *awsService) GlacierVaultList() *glacier.ListVaultsOutput {
@@ -211,9 +225,10 @@ func (as *awsService) GlacierUploadArchive(vaultName string, fileBuffer []byte) 
 	})
 }
 
-func (a *awsService) IsConnected() bool {
-	client := s3.NewFromConfig(a.cfg)
-	_, err := client.ListBuckets(context.TODO(), &s3.ListBucketsInput{})
+func (as *awsService) IsConnected() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), awsResponseHeaderTimeout)
+	defer cancel()
+	_, err := as.ListBuckets(ctx)
 	return err == nil
 }
 
@@ -291,8 +306,7 @@ func (as *awsService) GlacierDownloadToMinio(vaultName, jobId, targetBucket, tar
 	defer result.Body.Close()
 
 	// Upload to MinIO via S3 API
-	s3Client := s3.NewFromConfig(as.cfg)
-	uploader := manager.NewUploader(s3Client)
+	uploader := manager.NewUploader(as.s3)
 
 	_, err = uploader.Upload(context.Background(), &s3.PutObjectInput{
 		Bucket: aws.String(targetBucket),

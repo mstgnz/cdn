@@ -95,7 +95,7 @@ func (a *awsHandler) BucketExists(w http.ResponseWriter, r *http.Request) error 
 }
 
 func (a *awsHandler) BucketList(w http.ResponseWriter, r *http.Request) error {
-	buckets, err := a.awsService.ListBuckets()
+	buckets, err := a.awsService.ListBuckets(r.Context())
 	if err != nil {
 		return service.Response(w, http.StatusOK, false, err.Error(), buckets)
 	}

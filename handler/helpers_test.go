@@ -8,9 +8,20 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/minio/minio-go/v7"
 
 	"github.com/mstgnz/cdn/pkg/httpx"
+	"github.com/mstgnz/cdn/service"
 )
+
+// newTestImage wires the image handler as cmd/main.go does. Without AWS
+// credentials in the environment the archive is off, so the mirror skips every
+// upload and a delete reaches MinIO only.
+func newTestImage(cl *minio.Client, imageSvc *service.ImageService) Image {
+	archive := service.NewArchive(service.NewAwsService())
+	mirror := service.NewArchiveMirror(service.MinioStore{Client: cl}, archive, 1, 1)
+	return NewImage(cl, archive, service.NewObjectDeleter(cl, archive), mirror, imageSvc)
+}
 
 // testRouter mounts routes the way cmd does: raw-path preparation for fiber's
 // parameter semantics and the response writer the handlers expect.

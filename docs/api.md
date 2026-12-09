@@ -41,14 +41,23 @@ X-RateLimit-Reset: 1640995200
     "data": {
         "minioUpload": "Minio Successfully Uploaded size {size}",
         "minioResult": {...},
-        "awsUpload": "S3 Successfully Uploaded",
-        "awsResult": "{result}",
+        "awsUpload": "Archive Queued",
+        "awsResult": "Archive Queued",
         "imageName": "{filename}",
         "objectName": "{path/filename}",
-        "link": "{url}"
+        "link": "{url}",
+        "archiveLink": "s3://{archive-bucket}/{bucket}/{path/filename}"
     }
 }
 ```
+
+On an upload, `awsUpload` (and `awsResult`, the same value) reports the archive
+copy, which runs in the background after the response: `Archive Queued`,
+`Archive Failed queue full` or `Archive Failed shutting down`. It is empty when the
+deployment has no archive or the bucket is outside `ARCHIVE_ONLY_BUCKETS`.
+`archiveLink` names where the S3 copy is written; it is present only when a copy
+was attempted. The CDN `link` stays the URL to serve: it keeps working after the
+local copy is evicted.
 
 ### Error Response
 
@@ -227,7 +236,8 @@ Response:
 ```
 
 Each item includes `filename`, `success`, and `object_name`. On failure it
-carries `error` instead; `aws_error` and `size` appear when relevant.
+carries `error` instead. `size` appears for optimized files; `archive` and
+`archive_link` carry the same values as `awsUpload` and `archiveLink` above.
 
 #### Upload from URL
 
@@ -286,9 +296,10 @@ Parameters:
 - `bucket`: Bucket name
 - `*`: Image path
 
-> Note: this endpoint deletes from MinIO only. The `aws_delete` flag is not wired
-> on this route, so AWS S3 deletion is not triggered here — use `/batch/delete`
-> (which honors `aws_delete` in its JSON body) for S3 removal.
+Deletes the archived S3 copy first, then the MinIO copy. If the archive delete
+fails the response is `500` with `File could not be deleted` and both copies are
+kept, so a retry is safe. `aws_delete` is ignored. See
+[Cold Storage Archive](archive.md#deleting).
 
 Response: Standard success response
 
@@ -308,10 +319,15 @@ Body:
 ```json
 {
   "bucket": "my-bucket",
-  "files": ["path/to/image1.jpg", "path/to/image2.jpg"],
-  "aws_delete": false
+  "files": ["path/to/image1.jpg", "path/to/image2.jpg"]
 }
 ```
+
+Each file is deleted like [Delete Image](#delete-image): archived copy first,
+then the MinIO copy. `aws_delete` is accepted and ignored. A failed item carries
+`error`: `invalid object key` for a path that could reach outside the bucket
+(`..` segments, empty), `File could not be deleted` for anything else; the cause
+is in the server log only.
 
 Response:
 
@@ -425,9 +441,9 @@ Statuses:
 
 | Status | Meaning |
 |---|---|
-| `archived` | Copied to the archive, verified, local copy removed |
-| `archived_kept` | Copied and verified, local copy kept (`evict: false`) |
-| `already_archived` | The archive already held it; nothing to do |
+| `archived` | In the archive at the right size (copied now, or earlier by the upload mirror), local copy removed |
+| `archived_kept` | In the archive at the right size (copied now or earlier), local copy kept (`evict: false`) |
+| `already_archived` | No local copy any more, and the archive holds it (an earlier call evicted it); nothing to do |
 | `not_found` | Neither tier has the object |
 | `failed` | Something went wrong. **The local copy was not touched.** `error` says why |
 

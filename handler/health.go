@@ -90,7 +90,7 @@ func (h *HealthChecker) checkAwsHealth(ctx context.Context) string {
 		observability.LastHealthCheckTimestamp.WithLabelValues("aws").Set(float64(time.Now().Unix()))
 	}()
 
-	if _, err := h.awsService.ListBuckets(); err != nil {
+	if _, err := h.awsService.ListBuckets(ctx); err != nil {
 		observability.ServiceHealth.WithLabelValues("aws").Set(0)
 		return "unhealthy: " + err.Error()
 	}
