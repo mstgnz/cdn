@@ -8,7 +8,53 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/mstgnz/cdn/pkg/validator"
 )
+
+func TestIsImageFile(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"a.jpg", true},
+		{"a.jfif", true}, // JPEG; without it a ?width= GET serves the original
+		{"A.JFIF", true},
+		{"scan.tif", true},
+		{"scan.tiff", true},
+		{"IMG_0001.HEIC", false},
+		{"doc.pdf", false},
+		{"noext", false},
+	}
+	for _, c := range cases {
+		if got := IsImageFile(c.name); got != c.want {
+			t.Errorf("IsImageFile(%q) = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// An extension the CDN decodes and resizes as an image has to be uploadable
+// too; .tif was on this list but refused at upload until 1.14.1.
+func TestEveryImageExtensionIsUploadable(t *testing.T) {
+	notUploadable := map[string]string{
+		".ico": "never on the upload allowlist; adding it is its own decision",
+		".raw": "never on the upload allowlist; adding it is its own decision",
+	}
+	if len(imageExtensions) < 10 {
+		t.Fatalf("walked %d image extensions, want at least 10", len(imageExtensions))
+	}
+	for ext := range imageExtensions {
+		_, excepted := notUploadable[ext]
+		if allowed := validator.AllowedFileFormats[ext]; allowed == excepted {
+			t.Errorf("%s: on the upload allowlist = %v, named exception = %v", ext, allowed, excepted)
+		}
+	}
+	for ext := range notUploadable {
+		if !imageExtensions[ext] {
+			t.Errorf("%s is a named exception but not an image extension any more", ext)
+		}
+	}
+}
 
 func TestIsInt(t *testing.T) {
 	// IsInt reports true when at least one argument parses as an integer.

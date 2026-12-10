@@ -382,6 +382,8 @@ def build():
     up("upload_gif", "photo.gif", GIF, capture=cap_object("gif"))
     up("upload_webp", "photo.webp", WEBP, "application/octet-stream", capture=cap_object("webp"))
     up("upload_tiff", "photo.tiff", TIFF, capture=cap_object("tiff"))
+    up("upload_jfif", "photo.jfif", JPG, capture=cap_object("jfif"))
+    up("upload_tif", "scan.tif", TIFF, capture=cap_object("tif"))
     up("upload_pdf", "doc.pdf", PDF, "application/pdf", capture=cap_object("pdf"))
     up("upload_heic", "IMG_0001.HEIC", HEIC, "image/heic", capture=cap_object("heic"))
     up("upload_svg", "icon.svg", SVG, capture=cap_object("svg"))
@@ -410,7 +412,7 @@ def build():
     probe("upload_json_body", "POST", "/upload", [AUTH, ("Content-Type", "application/json")], b"{}", body_desc="{}")
 
     # reads
-    for key in ("png", "jpg", "gif", "webp", "tiff", "pdf", "heic", "svg", "csv", "sql", "poly"):
+    for key in ("png", "jpg", "jfif", "gif", "webp", "tiff", "tif", "pdf", "heic", "svg", "csv", "sql", "poly"):
         probe("get_" + key, "GET", obj(key))
     probe("get_png_head", "HEAD", obj("png"))
     probe("get_png_origin", "GET", obj("png"), [ORIGIN])
@@ -424,7 +426,7 @@ def build():
     probe("get_query_width_height", "GET", obj("png", suffix="?width=40&height=20"))
     probe("get_query_negative", "GET", obj("png", suffix="?width=-5"))
     probe("get_query_huge", "GET", obj("png", suffix="?width=99999"))
-    for key in ("jpg", "gif", "webp", "tiff", "pdf"):
+    for key in ("jpg", "jfif", "gif", "webp", "tiff", "tif", "pdf"):
         probe("get_%s_width" % key, "GET", obj(key, suffix="?width=30"))
     probe("get_pct_raw", "GET", obj("pct"))
     probe("get_pct_double_encoded", "GET", lambda: "/golden/" + CTX.get("pct", "x").replace("%20", "%2520"))

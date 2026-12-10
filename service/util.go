@@ -167,17 +167,16 @@ func HasUnsafeObjectKey(key string) bool {
 	return false
 }
 
+// imageExtensions get the image path: the upload check and resizing on GET and
+// /resize. heic, heif and avif stay out: the runtime Docker image has no libheif.
+var imageExtensions = map[string]bool{
+	".jpg": true, ".jpeg": true, ".jfif": true, ".png": true, ".gif": true, ".bmp": true,
+	".tiff": true, ".tif": true, ".webp": true, ".svg": true, ".ico": true, ".raw": true,
+}
+
+// IsImageFile reports whether filename's extension, in any case, is in imageExtensions.
 func IsImageFile(filename string) bool {
-	ext := filepath.Ext(filename)
-
-	ext = strings.ToLower(ext)
-
-	switch ext {
-	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".tif", ".webp", ".svg", ".ico", ".raw":
-		return true
-	}
-
-	return false
+	return imageExtensions[strings.ToLower(filepath.Ext(filename))]
 }
 
 func GetWidthAndHeight(r *http.Request, requestType string) (bool, uint, uint) {

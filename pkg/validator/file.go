@@ -17,11 +17,13 @@ var (
 	AllowedFileFormats = map[string]bool{
 		".jpg":  true,
 		".jpeg": true,
+		".jfif": true, // JPEG under the name Windows saves it with
 		".png":  true,
 		".gif":  true,
 		".webp": true,
 		".bmp":  true,
 		".tiff": true,
+		".tif":  true,
 		".svg":  true,
 		".heic": true, // iOS HEIC format
 		".heif": true, // HEIF format

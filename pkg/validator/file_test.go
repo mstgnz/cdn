@@ -164,6 +164,8 @@ func TestValidateFileAcceptsSupportedExtensions(t *testing.T) {
 		{"sheet.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
 		{"doc.pdf", "application/pdf"},
 		{"photo.jpg", "image/jpeg"},
+		{"photo.jfif", "image/jpeg"}, // JPEG under the name Windows saves it with
+		{"scan.tif", "image/tiff"},   // the short spelling of .tiff
 		{"clip.mp4", "video/mp4"},
 	}
 

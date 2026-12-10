@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.14.1] - 2026-12-10
+
+### Fixed
+
+- **`.jfif` and `.tif` uploads are accepted.** `/upload` and `/batch/upload`
+  refused both with `INVALID_FILE_FORMAT`. `.jfif` is JPEG under the name
+  Windows saves it with; it now takes the image path like `jpg`: ImageMagick
+  checks the bytes on upload, and GET (`?width=` and the path forms) and
+  `/resize` resize it. As for every file, GET sends the type its bytes show.
+  `.tif` was already treated as an image on GET but was missing from the upload
+  allowlist, which had only `.tiff`. The allowed-formats list in that 400
+  message gains both. A test now walks every image extension against the upload
+  allowlist.
+- **The example host nginx caches every uploadable extension.** `cdn.conf`'s
+  cached read path lacked `jfif`, `tif` and `sql`, so those objects bypassed
+  `proxy_cache` and `expires`. A test now fails when an uploadable extension is
+  missing there. **Operators:** add the same three to the cached `location` of
+  your host nginx and reload it.
+
 ## [1.14.0] - 2026-12-10
 
 ### Fixed
