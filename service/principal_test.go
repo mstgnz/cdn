@@ -24,8 +24,8 @@ func loadTestTokens(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "tokens.json")
 	body := `{"buckets":[
-		{"bucket":"tedarik","token":"` + testBucketSecret + `"},
-		{"bucket":"tramer","token":"` + otherBucketSecret + `"}
+		{"bucket":"bucket-a","token":"` + testBucketSecret + `"},
+		{"bucket":"bucket-b","token":"` + otherBucketSecret + `"}
 	]}`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write token file: %v", err)
@@ -66,7 +66,7 @@ func TestResolvePrincipalGeneralToken(t *testing.T) {
 // authenticating. If the "<bucket>:<secret>" split ran first, such a token would
 // be read as a bucket credential and every request would start failing.
 func TestResolvePrincipalGeneralTokenWithColon(t *testing.T) {
-	const colonToken = "tedarik:not-really-a-bucket-token"
+	const colonToken = "bucket-a:not-really-a-bucket-token"
 	t.Setenv("TOKEN", colonToken)
 	loadTestTokens(t)
 
@@ -83,15 +83,15 @@ func TestResolvePrincipalBucketToken(t *testing.T) {
 	t.Setenv("TOKEN", "the-general-token")
 	loadTestTokens(t)
 
-	p, err := resolve(t, "Bearer tedarik:"+testBucketSecret)
+	p, err := resolve(t, "Bearer bucket-a:"+testBucketSecret)
 	if err != nil {
 		t.Fatalf("valid bucket token rejected: %v", err)
 	}
 	if !p.Scoped {
 		t.Fatal("bucket token did not produce a scoped principal")
 	}
-	if p.Bucket != "tedarik" {
-		t.Fatalf("Bucket = %q, want %q", p.Bucket, "tedarik")
+	if p.Bucket != "bucket-a" {
+		t.Fatalf("Bucket = %q, want %q", p.Bucket, "bucket-a")
 	}
 }
 
@@ -106,10 +106,10 @@ func TestResolvePrincipalPrefixGrantsNothing(t *testing.T) {
 		name   string
 		header string
 	}{
-		{"another bucket's secret", "Bearer tedarik:" + otherBucketSecret},
-		{"no secret at all", "Bearer tedarik:"},
-		{"wrong secret", "Bearer tedarik:wrong-secret-of-sufficient-length-x"},
-		{"bucket without a configured token", "Bearer sovtajyeri:" + testBucketSecret},
+		{"another bucket's secret", "Bearer bucket-a:" + otherBucketSecret},
+		{"no secret at all", "Bearer bucket-a:"},
+		{"wrong secret", "Bearer bucket-a:wrong-secret-of-sufficient-length-x"},
+		{"bucket without a configured token", "Bearer bucket-c:" + testBucketSecret},
 		{"unknown bucket", "Bearer nope:" + testBucketSecret},
 		{"no colon", "Bearer just-a-wrong-token"},
 		{"empty credential", "Bearer "},
@@ -135,18 +135,18 @@ func TestResolvePrincipalSecretMayContainColon(t *testing.T) {
 
 	secret := "abcd:efgh:0123456789abcdef0123456789"
 	path := filepath.Join(t.TempDir(), "tokens.json")
-	if err := os.WriteFile(path, []byte(`{"buckets":[{"bucket":"tedarik","token":"`+secret+`"}]}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"buckets":[{"bucket":"bucket-a","token":"`+secret+`"}]}`), 0o600); err != nil {
 		t.Fatalf("write token file: %v", err)
 	}
 	if _, err := config.LoadBucketTokens(path); err != nil {
 		t.Fatalf("load token file: %v", err)
 	}
 
-	p, err := resolve(t, "Bearer tedarik:"+secret)
+	p, err := resolve(t, "Bearer bucket-a:"+secret)
 	if err != nil {
 		t.Fatalf("secret containing ':' rejected: %v", err)
 	}
-	if !p.Scoped || p.Bucket != "tedarik" {
+	if !p.Scoped || p.Bucket != "bucket-a" {
 		t.Fatalf("unexpected principal: %+v", p)
 	}
 }
@@ -169,7 +169,7 @@ func TestResolvePrincipalErrorsDoNotLeakSecrets(t *testing.T) {
 	t.Setenv("TOKEN", "the-general-token")
 	loadTestTokens(t)
 
-	_, err := resolve(t, "Bearer tedarik:wrong")
+	_, err := resolve(t, "Bearer bucket-a:wrong")
 	if err == nil {
 		t.Fatal("wrong secret accepted")
 	}
@@ -182,7 +182,7 @@ func TestResolvePrincipalErrorsDoNotLeakSecrets(t *testing.T) {
 
 func TestPrincipalContextRoundTrip(t *testing.T) {
 	fromEmpty := PrincipalFrom(httptest.NewRequest("GET", "/empty", nil))
-	stored := WithPrincipal(httptest.NewRequest("GET", "/stored", nil), Principal{Scoped: true, Bucket: "tedarik"})
+	stored := WithPrincipal(httptest.NewRequest("GET", "/stored", nil), Principal{Scoped: true, Bucket: "bucket-a"})
 	fromStored := PrincipalFrom(stored)
 
 	// A route wired without the bucket middleware must look like the unrestricted
@@ -190,7 +190,7 @@ func TestPrincipalContextRoundTrip(t *testing.T) {
 	if fromEmpty.Scoped || fromEmpty.Bucket != "" {
 		t.Errorf("missing principal = %+v, want zero value", fromEmpty)
 	}
-	if !fromStored.Scoped || fromStored.Bucket != "tedarik" {
-		t.Errorf("stored principal = %+v, want {true tedarik}", fromStored)
+	if !fromStored.Scoped || fromStored.Bucket != "bucket-a" {
+		t.Errorf("stored principal = %+v, want {true bucket-a}", fromStored)
 	}
 }

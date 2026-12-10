@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 )
@@ -11,6 +12,10 @@ import (
 // ErrUnsafeObjectKey refuses a key with a ".." segment or no name at all. The
 // archive key is "<bucket>/<object>", so such a key could reach another bucket.
 var ErrUnsafeObjectKey = errors.New("unsafe object key")
+
+// objectDeleteTimeout bounds one object's delete across both tiers: room for two
+// S3 attempts at the transport's 30 s header timeout, then the MinIO remove.
+const objectDeleteTimeout = 75 * time.Second
 
 // ObjectRemover is the one MinIO call a delete needs.
 type ObjectRemover interface {
@@ -36,6 +41,9 @@ func (d *ObjectDeleter) Delete(ctx context.Context, bucket, key string) error {
 		return ErrUnsafeObjectKey
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, objectDeleteTimeout)
+	defer cancel()
+
 	if d.archive != nil && d.archive.Enabled() {
 		if err := d.archive.Remove(ctx, bucket, key); err != nil {
 			return fmt.Errorf("delete archived copy: %w", err)
@@ -43,7 +51,7 @@ func (d *ObjectDeleter) Delete(ctx context.Context, bucket, key string) error {
 	}
 
 	if err := d.store.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{}); err != nil {
-		return fmt.Errorf("delete local copy of %s/%s: %w", bucket, key, err)
+		return fmt.Errorf("delete local copy of %q: %w", bucket+"/"+key, err)
 	}
 	return nil
 }

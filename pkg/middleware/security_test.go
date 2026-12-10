@@ -78,7 +78,7 @@ func TestRateLimitKey(t *testing.T) {
 		bucketSecret = "0123456789abcdef0123456789abcdef"
 	)
 	t.Setenv("TOKEN", generalToken)
-	installBucketToken(t, "tedarik", bucketSecret)
+	installBucketToken(t, "bucket-a", bucketSecret)
 
 	cases := []struct {
 		name       string
@@ -87,11 +87,11 @@ func TestRateLimitKey(t *testing.T) {
 	}{
 		{"no header", "", "203.0.113.7"},
 		{"general token", "Bearer " + generalToken, "203.0.113.7|general"},
-		{"bucket token", "Bearer tedarik:" + bucketSecret, "203.0.113.7|bucket:tedarik"},
+		{"bucket token", "Bearer bucket-a:" + bucketSecret, "203.0.113.7|bucket:bucket-a"},
 		{"unknown token", "Bearer nope-not-a-real-token", "203.0.113.7"},
 		{"malformed header", "NotBearer", "203.0.113.7"},
-		{"right bucket, wrong secret", "Bearer tedarik:wrong", "203.0.113.7"},
-		{"unconfigured bucket", "Bearer sovtajyeri:" + bucketSecret, "203.0.113.7"},
+		{"right bucket, wrong secret", "Bearer bucket-a:wrong", "203.0.113.7"},
+		{"unconfigured bucket", "Bearer bucket-b:" + bucketSecret, "203.0.113.7"},
 	}
 
 	for _, c := range cases {
@@ -111,11 +111,11 @@ func TestRateLimitKeyNeverContainsTheSecret(t *testing.T) {
 		bucketSecret = "bucket-secret-that-must-not-leak-abcd"
 	)
 	t.Setenv("TOKEN", generalToken)
-	installBucketToken(t, "tedarik", bucketSecret)
+	installBucketToken(t, "bucket-a", bucketSecret)
 
 	for _, header := range []string{
 		"Bearer " + generalToken,
-		"Bearer tedarik:" + bucketSecret,
+		"Bearer bucket-a:" + bucketSecret,
 		"Bearer some-random-unverified-token",
 	} {
 		key := rateLimitKeyFor(t, header)
@@ -132,11 +132,11 @@ func TestRateLimitKeyNeverContainsTheSecret(t *testing.T) {
 // token, which disabled per-IP rate limiting entirely.
 func TestRateLimitKeyUnverifiedTokensShareOneBucket(t *testing.T) {
 	t.Setenv("TOKEN", "the-general-token")
-	installBucketToken(t, "tedarik", "0123456789abcdef0123456789abcdef")
+	installBucketToken(t, "bucket-a", "0123456789abcdef0123456789abcdef")
 
 	first := rateLimitKeyFor(t, "Bearer random-token-number-one")
 	second := rateLimitKeyFor(t, "Bearer random-token-number-two")
-	third := rateLimitKeyFor(t, "Bearer tedarik:guessing-the-secret")
+	third := rateLimitKeyFor(t, "Bearer bucket-a:guessing-the-secret")
 
 	if first != second || second != third {
 		t.Fatalf("unverified credentials got separate counters: %q, %q, %q", first, second, third)
@@ -151,10 +151,10 @@ func TestRateLimitKeyUnverifiedTokensShareOneBucket(t *testing.T) {
 func TestRateLimitKeyDistinctIdentitiesDoNotShare(t *testing.T) {
 	const bucketSecret = "0123456789abcdef0123456789abcdef"
 	t.Setenv("TOKEN", "the-general-token")
-	installBucketToken(t, "tedarik", bucketSecret)
+	installBucketToken(t, "bucket-a", bucketSecret)
 
 	general := rateLimitKeyFor(t, "Bearer the-general-token")
-	scoped := rateLimitKeyFor(t, "Bearer tedarik:"+bucketSecret)
+	scoped := rateLimitKeyFor(t, "Bearer bucket-a:"+bucketSecret)
 	anonymous := rateLimitKeyFor(t, "")
 
 	if general == scoped || general == anonymous || scoped == anonymous {

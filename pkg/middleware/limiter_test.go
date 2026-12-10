@@ -37,10 +37,6 @@ func (c *mapCache) Set(k string, v []byte, _ time.Duration) error {
 func (c *mapCache) Delete(string) error { return nil }
 func (c *mapCache) FlushAll() error     { return nil }
 func (c *mapCache) Close() error        { return nil }
-func (c *mapCache) GetResizedImage(string, string, uint, uint) ([]byte, error) {
-	return nil, nil
-}
-func (c *mapCache) SetResizedImage(string, string, uint, uint, []byte) error { return nil }
 
 // The Redis value is fiber's msgp encoding of its limiter item, byte for byte:
 // a three-entry fixmap, fixint hit counts, and exp as a uint32 while unix time

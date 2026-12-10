@@ -1,16 +1,20 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/rs/zerolog"
+	zlog "github.com/rs/zerolog/log"
 )
 
 // TestNewAwsService is a construction smoke test. NewAwsService builds the AWS
@@ -74,6 +78,27 @@ func TestAwsServiceReusesOneConnectionAcrossCalls(t *testing.T) {
 
 	if got := opened.Load(); got != 1 {
 		t.Fatalf("three calls opened %d connections, want 1", got)
+	}
+}
+
+// A config that does not load used to be dropped silently, leaving every archive
+// call to fail with no hint why. It is logged, and the archive stays on: off, a
+// DELETE would leave the archived copy for GET to serve once it is back on.
+func TestNewAwsServiceReportsAConfigThatDoesNotLoad(t *testing.T) {
+	enableArchiveEnv(t)
+	t.Setenv("AWS_MAX_ATTEMPTS", "not-a-number")
+	var buf bytes.Buffer
+	previous := zlog.Logger
+	zlog.Logger = zerolog.New(&buf)
+	t.Cleanup(func() { zlog.Logger = previous })
+
+	svc := NewAwsService()
+
+	if !strings.Contains(buf.String(), `"level":"error"`) || !strings.Contains(buf.String(), "AWS_MAX_ATTEMPTS") {
+		t.Fatalf("no error line names the setting that broke the config: %s", buf.String())
+	}
+	if !NewArchive(svc).Enabled() {
+		t.Fatal("the archive turned itself off")
 	}
 }
 

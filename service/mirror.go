@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -63,6 +64,7 @@ type ArchiveMirror struct {
 
 	startOnce sync.Once
 	wg        sync.WaitGroup
+	inFlight  atomic.Int64 // copies started and not finished, for the Shutdown report
 }
 
 // NewArchiveMirror builds a mirror; Start launches its workers.
@@ -139,7 +141,8 @@ func (m *ArchiveMirror) Shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("archive mirror stopped with %d queued uploads not copied: %w", len(m.jobs), ctx.Err())
+		return fmt.Errorf("archive mirror stopped with uploads not copied, %d queued and %d in flight: %w",
+			len(m.jobs), m.inFlight.Load(), ctx.Err())
 	}
 }
 
@@ -147,6 +150,9 @@ func (m *ArchiveMirror) copy(job mirrorJob) {
 	// First defer, so it runs last and catches a panic anywhere below; the
 	// worker then takes the next job.
 	defer observability.RecoverGoroutine("archive mirror")
+
+	m.inFlight.Add(1)
+	defer m.inFlight.Add(-1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), mirrorJobTimeout)
 	defer cancel()

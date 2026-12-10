@@ -220,9 +220,11 @@ docker compose exec api timeout -s INT 11h ./backfill -apply -before 2026-01-01 
 docker compose exec api ./backfill -apply -since 2026-12-02
 ```
 
-**Stopping.** The first `SIGINT` or `SIGTERM` stops feeding new objects and lets
-the running copies finish, so the resume point is exact; `timeout -s INT` sends
-exactly that. A second signal aborts the running copies, which is also safe: the
+**Stopping.** The first `SIGINT` or `SIGTERM` starts no new copy and lets the
+running copies finish, so the resume point is exact; `timeout -s INT` sends
+exactly that. Objects already queued when it arrives are not started: the report
+counts them as `left`, the resume point stays before them, and the next run
+copies them. A second signal aborts the running copies, which is also safe: the
 next run checks them again.
 
 **Resuming.** Progress lines and the final report print a resume point. Every key
@@ -267,12 +269,23 @@ should not be tied to an SSH connection.
 `DELETE /{bucket}/{path}` and `DELETE /batch/delete` remove both copies: the S3
 copy first, then the MinIO copy. The order matters. If S3 refuses, the request
 answers 500 and nothing is removed, so the file is not left in S3 where the read
-fallback would keep serving it. The `aws_delete` parameter is ignored.
+fallback would keep serving it. The `aws_delete` parameter is ignored. The S3
+delete and the MinIO delete of one object share a 75-second deadline. The bucket
+check before them does not, so a MinIO that stops answering can still hold a
+DELETE. With one S3 bucket per MinIO bucket (`ARCHIVE_BUCKET` empty), a MinIO
+bucket with no S3 namesake had nothing archived: its deletes skip S3 and log
+`archive delete skipped` at warn level with the S3 bucket. With `ARCHIVE_BUCKET`
+set, a missing archive bucket is a misconfiguration and every delete answers 500.
 
 Things to know before enabling it:
 
 - **IAM.** The archive credentials need `s3:DeleteObject` on the archive bucket.
   Without it every delete answers 500.
+- **AWS configuration.** If the AWS SDK cannot load its configuration at boot (a
+  malformed `AWS_*` variable or shared config file), the API logs it at error
+  level and keeps the archive on, so every delete answers 500 until it is fixed.
+  Turning the archive off instead would let deletes leave S3 copies that GET
+  serves again once it is back on.
 - **Billing.** Glacier Instant Retrieval bills 90 days minimum, so a file deleted
   a week after upload still costs 90 days of storage. The delete request itself
   is free.

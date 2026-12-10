@@ -49,6 +49,37 @@ func TestDeleteKeepsTheLocalCopyWhenTheArchiveDeleteFails(t *testing.T) {
 	}
 }
 
+type deadlineArchive struct {
+	*fakeArchive
+	hadDeadline bool
+}
+
+func (d *deadlineArchive) Remove(ctx context.Context, bucket, key string) error {
+	_, d.hadDeadline = ctx.Deadline()
+	return d.fakeArchive.Remove(ctx, bucket, key)
+}
+
+type deadlineRemover struct{ hadDeadline bool }
+
+func (d *deadlineRemover) RemoveObject(ctx context.Context, _, _ string, _ minio.RemoveObjectOptions) error {
+	_, d.hadDeadline = ctx.Deadline()
+	return nil
+}
+
+// Handlers pass a context with no deadline. Each delete must bound itself, or a
+// hung S3 or MinIO call holds the request and its batch slot forever.
+func TestDeleteBoundsBothTiersWithADeadline(t *testing.T) {
+	archive := &deadlineArchive{fakeArchive: &fakeArchive{enabled: true}}
+	store := &deadlineRemover{}
+
+	if err := NewObjectDeleter(store, archive).Delete(context.Background(), "photos", "cat.jpg"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if !archive.hadDeadline || !store.hadDeadline {
+		t.Fatalf("deadline on archive delete=%v, local delete=%v; want both", archive.hadDeadline, store.hadDeadline)
+	}
+}
+
 // A MinIO-only deployment deletes exactly as before.
 func TestDeleteWithTheArchiveOffRemovesOnlyTheLocalCopy(t *testing.T) {
 	store := &fakeStore{}
@@ -116,27 +147,43 @@ func TestDeleteReportsALocalFailureAfterTheArchiveDelete(t *testing.T) {
 	}
 }
 
-// Retention and tiering hold a plain Archive, so they cannot delete from it. This
-// pins that guarantee against a refactor that passes them the eraser and reaches
-// for Remove through a type assertion.
-func TestRetentionAndTieringNeverRemoveFromTheArchive(t *testing.T) {
+// Retention and tiering hold a plain Archive, so they cannot delete from it.
+// These pin that guarantee against a refactor that passes them the eraser and
+// reaches for Remove through a type assertion. Each first proves it evicted,
+// or it proves nothing.
+func TestRetentionNeverRemovesFromTheArchive(t *testing.T) {
 	old := time.Now().Add(-400 * 24 * time.Hour)
 	store := &fakeStore{
-		buckets:  []string{"photos"},
-		objects:  map[string][]minio.ObjectInfo{"photos": {{Key: "old.jpg", Size: 3, LastModified: old}}},
-		contents: map[string][]byte{"photos/cat.jpg": []byte("image bytes")},
+		buckets: []string{"photos"},
+		objects: map[string][]minio.ObjectInfo{"photos": {{Key: "old.jpg", Size: 3, LastModified: old}}},
 	}
 	archive := &fakeArchive{enabled: true, sizes: map[string]int64{"photos/old.jpg": 3}}
 
 	if _, err := newTestRetention(t, store, archive, 365, false).RunOnce(context.Background(), time.Now()); err != nil {
 		t.Fatalf("RunOnce: %v", err)
 	}
-	NewTiering(store, archive).ArchiveObject(context.Background(), "photos", "cat.jpg", true)
 
-	if len(store.removedKeys()) == 0 {
-		t.Fatal("the scenario evicted nothing, so it proves nothing")
+	if got := store.removedKeys(); len(got) != 1 || got[0] != "photos/old.jpg" {
+		t.Fatalf("retention evicted %v, want [photos/old.jpg]", got)
 	}
-	if len(archive.removed) != 0 {
-		t.Fatalf("retention or tiering removed archived copies: %v", archive.removed)
+	if got := archive.removedKeys(); len(got) != 0 {
+		t.Fatalf("retention removed archived copies: %v", got)
+	}
+}
+
+func TestTieringNeverRemovesFromTheArchive(t *testing.T) {
+	store := &fakeStore{contents: map[string][]byte{"photos/cat.jpg": []byte("image bytes")}}
+	archive := &fakeArchive{enabled: true}
+
+	res := NewTiering(store, archive).ArchiveObject(context.Background(), "photos", "cat.jpg", true)
+
+	if res.Outcome != TierArchived {
+		t.Fatalf("outcome %s (%v), want %s", res.Outcome, res.Err, TierArchived)
+	}
+	if got := store.removedKeys(); len(got) != 1 || got[0] != "photos/cat.jpg" {
+		t.Fatalf("tiering evicted %v, want [photos/cat.jpg]", got)
+	}
+	if got := archive.removedKeys(); len(got) != 0 {
+		t.Fatalf("tiering removed archived copies: %v", got)
 	}
 }

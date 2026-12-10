@@ -444,6 +444,44 @@ func TestRetentionKeepsObjectWhenArchiveCheckFails(t *testing.T) {
 	}
 }
 
+// panickingStat panics on one object's archive check.
+type panickingStat struct {
+	*fakeArchive
+	panicKey string
+}
+
+func (p panickingStat) Stat(ctx context.Context, bucket, object string) (int64, error) {
+	if bucket+"/"+object == p.panicKey {
+		panic("unit test panic")
+	}
+	return p.fakeArchive.Stat(ctx, bucket, object)
+}
+
+// The sweep runs on its own goroutines: a panic on one object must leave that
+// object in place and let the sweep finish the others.
+func TestRetentionSurvivesAPanicOnOneObject(t *testing.T) {
+	old := time.Now().Add(-400 * 24 * time.Hour)
+	store := &fakeStore{
+		buckets: []string{"photos"},
+		objects: map[string][]minio.ObjectInfo{"photos": {
+			{Key: "bad.jpg", Size: 3, LastModified: old},
+			{Key: "good.jpg", Size: 3, LastModified: old},
+		}},
+	}
+	archive := panickingStat{
+		fakeArchive: &fakeArchive{enabled: true, sizes: map[string]int64{"photos/bad.jpg": 3, "photos/good.jpg": 3}},
+		panicKey:    "photos/bad.jpg",
+	}
+
+	if _, err := newTestRetention(t, store, archive, 365, false).RunOnce(context.Background(), time.Now()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	if got := store.removedKeys(); len(got) != 1 || got[0] != "photos/good.jpg" {
+		t.Fatalf("removed %v, want only [photos/good.jpg]", got)
+	}
+}
+
 // The age boundary. An object exactly at the window is inside it and stays.
 func TestRetentionRespectsWindowBoundary(t *testing.T) {
 	now := time.Now()

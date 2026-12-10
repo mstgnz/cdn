@@ -106,13 +106,6 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Tracer
-	cleanup, initErr := observability.InitTracer("cdn-service", "http://localhost:14268/api/traces")
-	if initErr != nil {
-		logger.Fatal().Err(initErr).Msg("Failed to initialize tracer")
-	}
-	defer cleanup()
-
 	// watch .env
 	envWatcher := make(chan bool)
 	go watchEnvChanges(ctx, envWatcher)

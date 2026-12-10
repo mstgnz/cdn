@@ -59,7 +59,6 @@ Perfect for organizations needing a reliable, scalable, and feature-rich content
 ### Monitoring & Observability
 
 - Prometheus metrics
-- Jaeger tracing integration
 - Structured logging with zerolog
 - Health check endpoints
 - Detailed error tracking

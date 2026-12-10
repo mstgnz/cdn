@@ -112,10 +112,10 @@ func TestLoadBucketTokensMissingFileIsNotAnError(t *testing.T) {
 // would mean starting up with fewer credentials than they think are configured.
 func TestLoadBucketTokensEmptyDefinitionsIsNotAnError(t *testing.T) {
 	for name, body := range map[string]string{
-		"empty list":       `{"buckets":[]}`,
-		"absent key":       `{}`,
-		"null list":        `{"buckets":null}`,
-		"whitespace only":  "  \n\t",
+		"empty list":      `{"buckets":[]}`,
+		"absent key":      `{}`,
+		"null list":       `{"buckets":null}`,
+		"whitespace only": "  \n\t",
 		"empty json array": `{"buckets": [
 		]}`,
 	} {
@@ -133,8 +133,8 @@ func TestLoadBucketTokensEmptyDefinitionsIsNotAnError(t *testing.T) {
 
 func TestLoadBucketTokensValid(t *testing.T) {
 	path := writeTokenFile(t, `{"buckets":[
-		{"bucket":"tedarik","token":"`+validSecret+`","label":"supply app"},
-		{"bucket":"atc-yazilim","token":"`+validSecret+`x"}
+		{"bucket":"bucket-a","token":"`+validSecret+`","label":"supply app"},
+		{"bucket":"bucket-d","token":"`+validSecret+`x"}
 	]}`)
 
 	count, err := LoadBucketTokens(path)
@@ -145,16 +145,16 @@ func TestLoadBucketTokensValid(t *testing.T) {
 		t.Fatalf("count = %d, want 2", count)
 	}
 
-	if !BucketTokenMatches("tedarik", validSecret) {
-		t.Error("correct secret rejected for tedarik")
+	if !BucketTokenMatches("bucket-a", validSecret) {
+		t.Error("correct secret rejected for bucket-a")
 	}
-	if BucketTokenMatches("tedarik", validSecret+"x") {
-		t.Error("another bucket's secret accepted for tedarik")
+	if BucketTokenMatches("bucket-a", validSecret+"x") {
+		t.Error("another bucket's secret accepted for bucket-a")
 	}
-	if BucketTokenMatches("sovtajyeri", validSecret) {
+	if BucketTokenMatches("bucket-b", validSecret) {
 		t.Error("secret accepted for a bucket with no configured token")
 	}
-	if BucketTokenMatches("tedarik", "") {
+	if BucketTokenMatches("bucket-a", "") {
 		t.Error("empty secret accepted")
 	}
 }
@@ -162,20 +162,20 @@ func TestLoadBucketTokensValid(t *testing.T) {
 // TestLoadBucketTokensResetsPreviousState guards against a reload leaving
 // revoked entries behind in the in-memory index.
 func TestLoadBucketTokensResetsPreviousState(t *testing.T) {
-	first := writeTokenFile(t, `{"buckets":[{"bucket":"tedarik","token":"`+validSecret+`"}]}`)
+	first := writeTokenFile(t, `{"buckets":[{"bucket":"bucket-a","token":"`+validSecret+`"}]}`)
 	if _, err := LoadBucketTokens(first); err != nil {
 		t.Fatalf("first load failed: %v", err)
 	}
 
-	second := writeTokenFile(t, `{"buckets":[{"bucket":"tramer","token":"`+validSecret+`"}]}`)
+	second := writeTokenFile(t, `{"buckets":[{"bucket":"bucket-c","token":"`+validSecret+`"}]}`)
 	if _, err := LoadBucketTokens(second); err != nil {
 		t.Fatalf("second load failed: %v", err)
 	}
 
-	if BucketTokenMatches("tedarik", validSecret) {
+	if BucketTokenMatches("bucket-a", validSecret) {
 		t.Error("token from the previous file still matches after reload")
 	}
-	if !BucketTokenMatches("tramer", validSecret) {
+	if !BucketTokenMatches("bucket-c", validSecret) {
 		t.Error("token from the current file does not match")
 	}
 }
@@ -186,15 +186,15 @@ func TestLoadBucketTokensRejectsBadFiles(t *testing.T) {
 		body string
 	}{
 		{"malformed json", `{"buckets":[`},
-		{"short secret", `{"buckets":[{"bucket":"tedarik","token":"tooshort"}]}`},
-		{"empty secret", `{"buckets":[{"bucket":"tedarik","token":""}]}`},
-		{"missing secret", `{"buckets":[{"bucket":"tedarik"}]}`},
+		{"short secret", `{"buckets":[{"bucket":"bucket-a","token":"tooshort"}]}`},
+		{"empty secret", `{"buckets":[{"bucket":"bucket-a","token":""}]}`},
+		{"missing secret", `{"buckets":[{"bucket":"bucket-a"}]}`},
 		{"empty bucket", `{"buckets":[{"bucket":"","token":"` + validSecret + `"}]}`},
-		{"uppercase bucket", `{"buckets":[{"bucket":"Tedarik","token":"` + validSecret + `"}]}`},
+		{"uppercase bucket", `{"buckets":[{"bucket":"Bucket-A","token":"` + validSecret + `"}]}`},
 		{"bucket with colon", `{"buckets":[{"bucket":"a:b","token":"` + validSecret + `"}]}`},
 		{"duplicate bucket", `{"buckets":[
-			{"bucket":"tedarik","token":"` + validSecret + `"},
-			{"bucket":"tedarik","token":"` + validSecret + `y"}
+			{"bucket":"bucket-a","token":"` + validSecret + `"},
+			{"bucket":"bucket-a","token":"` + validSecret + `y"}
 		]}`},
 	}
 
@@ -219,8 +219,8 @@ func TestLoadBucketTokensRejectsBadFiles(t *testing.T) {
 func TestBucketTokenExpiry(t *testing.T) {
 	expiry := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 	path := writeTokenFile(t, `{"buckets":[
-		{"bucket":"tedarik","token":"`+validSecret+`","expires_at":"2026-12-31T00:00:00Z"},
-		{"bucket":"tramer","token":"`+validSecret+`"}
+		{"bucket":"bucket-a","token":"`+validSecret+`","expires_at":"2026-12-31T00:00:00Z"},
+		{"bucket":"bucket-c","token":"`+validSecret+`"}
 	]}`)
 
 	if _, err := LoadBucketTokens(path); err != nil {
@@ -233,11 +233,11 @@ func TestBucketTokenExpiry(t *testing.T) {
 		now    time.Time
 		want   bool
 	}{
-		{"before expiry", "tedarik", expiry.Add(-time.Hour), true},
-		{"one second before", "tedarik", expiry.Add(-time.Second), true},
-		{"exactly at expiry", "tedarik", expiry, false},
-		{"after expiry", "tedarik", expiry.Add(time.Hour), false},
-		{"no expiry, far future", "tramer", expiry.AddDate(100, 0, 0), true},
+		{"before expiry", "bucket-a", expiry.Add(-time.Hour), true},
+		{"one second before", "bucket-a", expiry.Add(-time.Second), true},
+		{"exactly at expiry", "bucket-a", expiry, false},
+		{"after expiry", "bucket-a", expiry.Add(time.Hour), false},
+		{"no expiry, far future", "bucket-c", expiry.AddDate(100, 0, 0), true},
 	}
 
 	for _, c := range cases {
@@ -249,11 +249,11 @@ func TestBucketTokenExpiry(t *testing.T) {
 	}
 
 	// An expired token must not become valid just because the secret is right.
-	if BucketTokenMatchesAt("tedarik", validSecret, expiry.Add(time.Hour)) {
+	if BucketTokenMatchesAt("bucket-a", validSecret, expiry.Add(time.Hour)) {
 		t.Error("expired token accepted with the correct secret")
 	}
 	// ...nor should a wrong secret pass while the token is still live.
-	if BucketTokenMatchesAt("tedarik", "wrong", expiry.Add(-time.Hour)) {
+	if BucketTokenMatchesAt("bucket-a", "wrong", expiry.Add(-time.Hour)) {
 		t.Error("wrong secret accepted before expiry")
 	}
 }
@@ -261,7 +261,7 @@ func TestBucketTokenExpiry(t *testing.T) {
 func TestLoadBucketTokensRejectsMalformedExpiry(t *testing.T) {
 	for _, value := range []string{"2026-12-31", "31/12/2026", "tomorrow", "2026-13-45T00:00:00Z"} {
 		t.Run(value, func(t *testing.T) {
-			path := writeTokenFile(t, `{"buckets":[{"bucket":"tedarik","token":"`+validSecret+`","expires_at":"`+value+`"}]}`)
+			path := writeTokenFile(t, `{"buckets":[{"bucket":"bucket-a","token":"`+validSecret+`","expires_at":"`+value+`"}]}`)
 			if _, err := LoadBucketTokens(path); err == nil {
 				t.Fatal("malformed expires_at accepted; a mistyped expiry must not silently mean 'never expires'")
 			}
@@ -310,11 +310,11 @@ func TestLoadBucketTokensErrorDoesNotLeakSecret(t *testing.T) {
 // TestLoadBucketTokensTrimsFields documents that surrounding whitespace in the
 // JSON is tolerated, so a hand-edited file does not fail confusingly.
 func TestLoadBucketTokensTrimsFields(t *testing.T) {
-	path := writeTokenFile(t, `{"buckets":[{"bucket":"  tedarik  ","token":"  `+validSecret+`  "}]}`)
+	path := writeTokenFile(t, `{"buckets":[{"bucket":"  bucket-a  ","token":"  `+validSecret+`  "}]}`)
 	if _, err := LoadBucketTokens(path); err != nil {
 		t.Fatalf("padded entry rejected: %v", err)
 	}
-	if !BucketTokenMatches("tedarik", validSecret) {
+	if !BucketTokenMatches("bucket-a", validSecret) {
 		t.Error("padded entry did not resolve to the trimmed bucket and secret")
 	}
 }

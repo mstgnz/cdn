@@ -79,6 +79,14 @@
    - The archive copy could not be removed, so nothing was removed. The log line
      `delete "<key>" in "<bucket>"` carries the S3 error.
    - `AccessDenied` means the archive credentials lack `s3:DeleteObject`.
+   - `context deadline exceeded` means S3 or MinIO did not answer within the
+     delete's 75 seconds.
+   - `NoSuchBucket` with `ARCHIVE_BUCKET` set: that bucket name is wrong or the
+     bucket is gone. Deletes fail until it is fixed, so no archived copy is left
+     behind.
+   - Every delete failing since boot: look for `AWS config did not load` at error
+     level in the boot log. The archive stays on, so deletes fail safe until the
+     `AWS_*` setting it names is fixed.
 
 9. **A file downloads instead of rendering, or renders as text**
    - Content types are sniffed from the bytes, not taken from the upload.
@@ -86,6 +94,25 @@
      service never legitimately serves HTML, and announcing it would execute an
      uploaded payload on this origin. SVG is the exception and is served as
      itself under a sandboxing CSP.
+
+11. **Uploads answer 400**
+   - Every refused upload on `/upload`, `/upload-url` and `/batch/upload`, and
+     every refused file inside a batch, logs `event=upload.refused` with
+     `reason`, `bucket`, `path` and `user_agent`. The file, its name and the
+     fetched URL are never logged. A storage failure adds `cause`: the MinIO
+     error code (such as `AccessDenied`), `timeout`, `transport` or `other`.
+     Never the error text, which quotes the request URL and the file name.
+   - Input refusals: `no_file`, `no_bucket`, `no_files`, `too_many_files`,
+     `invalid_form`, `invalid_body`, `invalid_request`, `invalid_bucket_name`,
+     `bucket_not_found`, `url_refused`, `unsupported_type`, `no_extension`,
+     `invalid_image_content`, and the validator codes `file_too_large`,
+     `invalid_file_format`, `invalid_file_content` (`invalid_file` for any
+     other validator error).
+   - Server-side failures that still answer 400: `bucket_check_failed`,
+     `bucket_create_failed`, `file_open_failed`, `file_read_failed`,
+     `url_fetch_failed`, `url_read_failed`, `store_failed`.
+   - Lines are sampled per replica: the first 10 a minute in full, then 1 in
+     100. Counts read from the log are a floor, not a total.
 
 ## Logging and Monitoring
 

@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-10
+
 ### Fixed
 
 - **A delete removes the archived copy too.** With the archive on, `DELETE
@@ -31,8 +33,35 @@ All notable changes to this project will be documented in this file.
   check at boot and the `.env` watcher recover and log the panic with its stack
   (`event=goroutine.panic`). The affected item reports a failure; a resize job
   that panics answers 500 and is not retried.
+- **A delete no longer fails for a bucket that was never archived.** With one S3
+  bucket per MinIO bucket, a MinIO bucket with no S3 namesake answered 500 on
+  every delete (`NoSuchBucket`). Nothing was archived there, so the delete now
+  skips S3 and logs the skip at warn level. With `ARCHIVE_BUCKET` set, a missing
+  bucket is a misconfiguration and still answers 500. Every other S3 error
+  still keeps the file and answers 500.
+- **A delete is bounded.** The S3 and MinIO deletes of one object share a
+  75-second deadline; before, a stalled S3 held the request through every SDK
+  retry. The MinIO bucket check before them is not covered yet.
+- **A backfill stopped by a signal starts no new copy.** Workers drained the
+  queue after the first `SIGINT`, so a stop could take up to four times
+  `-workers` more copies. Objects queued at the stop are now counted as `left`
+  and the next run copies them.
+- **An AWS configuration that does not load is logged.** It was discarded, and
+  every archive call then failed with no hint why. It is logged at error level
+  at boot and the archive stays on, so deletes fail safe instead of leaving S3
+  copies that GET would serve again.
+- **The mirror's shutdown report counts the copy in flight**, not only the
+  queued ones.
 
 ### Added
+
+- **Refused uploads are logged.** Every 400 on `/upload`, `/upload-url` and
+  `/batch/upload`, and every refused file in a batch, logs
+  `event=upload.refused` with a stable `reason`, the bucket, the path and the
+  user agent; never the file, its name or a fetched URL. A storage failure
+  adds `cause`, a code (MinIO error code, `timeout`, `transport`, `other`),
+  never the error text. Sampled per replica: 10 a minute in full, then 1 in
+  100. Responses are unchanged.
 
 - **Every upload is mirrored to the archive in the background.** The copy no
   longer runs inside the upload request: a bounded queue per replica
@@ -65,6 +94,21 @@ All notable changes to this project will be documented in this file.
   and keep its container instead of failing to recreate it. Blank keeps
   `quay.io/minio/minio`. `make e2e`, the makefile and the k8s backup job still
   name quay.io and only work where that image is already cached.
+- **Dependencies.** AWS SDK for Go v2 (S3 1.117.2), klauspost/compress 1.20.5,
+  golang.org/x/net 0.65.0 and x/text 0.45.0; `govulncheck` reports no
+  vulnerabilities. The SDK now sends CRC32 checksums on S3 uploads by default.
+  The `go` directive is 1.26.0; `godebug default=go1.22` keeps the runtime
+  defaults unchanged.
+
+### Removed
+
+- **Tracing.** The Jaeger exporter and the OpenTelemetry SDK are gone. No span
+  was ever recorded and the exporter pointed at `localhost:14268`, where no
+  collector runs. `TRACING_ENABLED` and `JAEGER_AGENT` in the k8s config map
+  were never read.
+- **Dead code**: the idle batch processor behind the image handler
+  (`pkg/batch`), its four `batch_*` Prometheus metrics, which never moved, and
+  the unused resized-image cache methods.
 
 ## [1.13.0] - 2026-09-25
 

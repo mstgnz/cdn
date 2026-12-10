@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -228,6 +229,32 @@ func TestMirrorShutdownGivesUpAtTheDeadline(t *testing.T) {
 
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Shutdown = %v, want the deadline error", err)
+	}
+}
+
+// The report at the deadline counts the copy still running, not only the queue:
+// an upload in flight when the process stops is an upload not archived.
+func TestMirrorShutdownCountsTheCopyInFlight(t *testing.T) {
+	store := &fakeStore{contents: map[string][]byte{"photos/cat.jpg": []byte("image bytes")}}
+	entered, release := make(chan struct{}), make(chan struct{})
+	archive := &fakeArchive{enabled: true}
+	archive.onPut = func(string, string) { close(entered); <-release }
+	m := newTestMirror(store, archive, 10, 1)
+	m.Start()
+	m.Enqueue("photos", "cat.jpg")
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the copy never started")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := m.Shutdown(ctx)
+	close(release)
+
+	if err == nil || !strings.Contains(err.Error(), "0 queued and 1 in flight") {
+		t.Fatalf("Shutdown = %v, want it to report 0 queued and 1 in flight", err)
 	}
 }
 

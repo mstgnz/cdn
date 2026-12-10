@@ -114,26 +114,4 @@ func TestCacheService(t *testing.T) {
 			t.Error("expected error for deleted key, got nil")
 		}
 	})
-
-	t.Run("resized image cache", func(t *testing.T) {
-		bucket := "test-bucket"
-		path := "test/image.jpg"
-		width := uint(100)
-		height := uint(100)
-		data := []byte("fake image data")
-
-		err := cache.SetResizedImage(bucket, path, width, height, data)
-		if err != nil {
-			t.Errorf("failed to set resized image cache: %v", err)
-		}
-
-		got, err := cache.GetResizedImage(bucket, path, width, height)
-		if err != nil {
-			t.Errorf("failed to get resized image cache: %v", err)
-		}
-
-		if string(got) != string(data) {
-			t.Errorf("got %q, want %q", string(got), string(data))
-		}
-	})
 }

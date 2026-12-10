@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+
 	"github.com/mstgnz/cdn/pkg/config"
 	"github.com/mstgnz/cdn/pkg/observability"
 )
@@ -304,7 +306,7 @@ func (a *archive) Put(ctx context.Context, bucket, object string, body io.Reader
 
 	s3Bucket, s3Key := a.resolve(bucket, object)
 	if _, err := a.aws.S3PutObject(ctx, s3Bucket, s3Key, body); err != nil {
-		return fmt.Errorf("archive put %s/%s: %w", s3Bucket, s3Key, err)
+		return fmt.Errorf("archive put %q: %w", s3Bucket+"/"+s3Key, err)
 	}
 	return nil
 }
@@ -320,7 +322,7 @@ func (a *archive) Open(ctx context.Context, bucket, object string) (io.ReadClose
 		if isNotFound(err) {
 			return nil, 0, ErrArchiveNotFound
 		}
-		return nil, 0, fmt.Errorf("archive open %s/%s: %w", s3Bucket, s3Key, err)
+		return nil, 0, fmt.Errorf("archive open %q: %w", s3Bucket+"/"+s3Key, err)
 	}
 
 	var size int64
@@ -416,7 +418,14 @@ func (a *archive) Remove(ctx context.Context, bucket, object string) error {
 
 	s3Bucket, s3Key := a.resolve(bucket, object)
 	if err := a.aws.S3DeleteObject(ctx, s3Bucket, s3Key); err != nil {
-		return fmt.Errorf("archive remove %s/%s: %w", s3Bucket, s3Key, err)
+		// Parity only: a local bucket with no S3 namesake had nothing archived. A
+		// missing ARCHIVE_BUCKET is misconfiguration and must fail the delete.
+		if a.bucket == "" && hasErrorCode(err, "NoSuchBucket") {
+			logger := observability.Logger()
+			logger.Warn().Str("s3_bucket", s3Bucket).Msg("archive delete skipped: no S3 bucket of this name, so nothing was archived")
+			return nil
+		}
+		return fmt.Errorf("archive remove %q: %w", s3Bucket+"/"+s3Key, err)
 	}
 	return nil
 }
@@ -432,14 +441,14 @@ func (a *archive) Stat(ctx context.Context, bucket, object string) (int64, error
 		if isNotFound(err) {
 			return 0, ErrArchiveNotFound
 		}
-		return 0, fmt.Errorf("archive stat %s/%s: %w", s3Bucket, s3Key, err)
+		return 0, fmt.Errorf("archive stat %q: %w", s3Bucket+"/"+s3Key, err)
 	}
 
 	if out.ContentLength == nil {
 		// Treat an unreported size as unproven rather than as zero. The retention
 		// job compares sizes, and a zero here would make every object look like a
 		// mismatch, which fails safe, but saying so plainly is clearer.
-		return 0, fmt.Errorf("archive stat %s/%s: no content length reported", s3Bucket, s3Key)
+		return 0, fmt.Errorf("archive stat %q: no content length reported", s3Bucket+"/"+s3Key)
 	}
 	return *out.ContentLength, nil
 }
@@ -454,4 +463,10 @@ func isNotFound(err error) bool {
 	}
 	var noSuchKey *s3types.NoSuchKey
 	return errors.As(err, &noSuchKey)
+}
+
+// hasErrorCode matches an S3 error by its code, modeled or not.
+func hasErrorCode(err error, code string) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == code
 }

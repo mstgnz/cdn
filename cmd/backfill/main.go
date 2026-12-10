@@ -67,6 +67,7 @@ type stats struct {
 	skipped     atomic.Int64
 	gone        atomic.Int64
 	vanished    atomic.Int64 // uploaded, then found gone from MinIO
+	left        atomic.Int64 // queued when the stop signal came, never started
 	failed      atomic.Int64
 	unreachable atomic.Int64 // buckets, not objects
 	bytes       atomic.Int64
@@ -338,6 +339,13 @@ func (b *runner) run(ctx context.Context, bucket, startAfter string, mark *progr
 		go func() {
 			defer wg.Done()
 			for q := range queue {
+				if stopped(b.stop) {
+					// Not started: the resume point stays before it, so the next
+					// run copies it.
+					s.left.Add(1)
+					mark.finish(q.seq, false)
+					continue
+				}
 				mark.finish(q.seq, b.handle(ctx, bucket, q.obj))
 			}
 		}()
@@ -479,6 +487,9 @@ func report(s *stats, resume *resumeState, start time.Time, apply, interrupted b
 	fmt.Printf("skipped  : %d (already archived)\n", s.skipped.Load())
 	fmt.Printf("gone     : %d (deleted after listing)\n", s.gone.Load())
 	fmt.Printf("failed   : %d\n", s.failed.Load())
+	if n := s.left.Load(); n > 0 {
+		fmt.Printf("left     : %d (queued when stopped; the next run copies them)\n", n)
+	}
 	if n := s.vanished.Load(); n > 0 {
 		fmt.Printf("vanished : %d (left MinIO during the copy; see the NOTE lines)\n", n)
 	}

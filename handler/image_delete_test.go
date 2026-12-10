@@ -26,9 +26,15 @@ import (
 // through the deleter.
 func bucketsExistMinio(t *testing.T) *minio.Client {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return minioAt(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	}))
+	})
+}
+
+// minioAt is a MinIO client whose every request goes to answer.
+func minioAt(t *testing.T, answer http.HandlerFunc) *minio.Client {
+	t.Helper()
+	srv := httptest.NewServer(answer)
 	t.Cleanup(srv.Close)
 
 	cl, err := minio.New(strings.TrimPrefix(srv.URL, "http://"), &minio.Options{

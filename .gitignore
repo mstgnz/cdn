@@ -16,3 +16,7 @@ hostwatch.env.*
 # Bucket-scoped token file. Only config/tokens.template.json is tracked.
 config/tokens.json
 config/tokens-*.json
+
+# Saved image archives (docker load -i), kept locally because the registries no
+# longer serve them anonymously.
+docker/images/

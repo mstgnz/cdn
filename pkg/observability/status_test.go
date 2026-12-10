@@ -30,16 +30,3 @@ func TestStatusOfUnwraps(t *testing.T) {
 		t.Fatalf("statusOf without a reporter = %d, want 0", got)
 	}
 }
-
-// main stops the process when the tracer cannot be built, so it must build with
-// no collector listening; spans are only exported later, in the background.
-func TestInitTracerNeedsNoCollector(t *testing.T) {
-	cleanup, err := InitTracer("cdn-test", "http://127.0.0.1:1/api/traces")
-	if err != nil {
-		t.Fatalf("InitTracer: %v", err)
-	}
-	cleanup()
-	if Tracer("cdn-test") == nil {
-		t.Fatal("no tracer after InitTracer")
-	}
-}

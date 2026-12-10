@@ -5,13 +5,18 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/rs/zerolog"
+	zlog "github.com/rs/zerolog/log"
 )
 
 // fakeAws implements only the three S3 calls the archive makes. Embedding the
@@ -399,7 +404,7 @@ func TestArchiveKeepsRealErrorsDistinctFromNotFound(t *testing.T) {
 // archive location, since the URL carries nothing else. Both layouts are checked,
 // because switching between them is precisely what would break it.
 func TestArchiveReadResolvesToTheSameLocationAsWrite(t *testing.T) {
-	const bucket, object = "sovtajyeri", "ihale/2026/144545/67f65bd1.jpg"
+	const bucket, object = "unit-test-bucket", "listings/2026/100001/0a1b2c3d.jpg"
 
 	layouts := []struct {
 		name          string
@@ -460,6 +465,64 @@ func TestArchiveRemoveDeletesWhereWriteWrote(t *testing.T) {
 			deleted := f.deleteBucket + "|" + f.deleteKey
 			if wrote != deleted {
 				t.Fatalf("archived to %q but deleted %q", wrote, deleted)
+			}
+		})
+	}
+}
+
+// Under bucket-name parity a local bucket can have no S3 namesake. Nothing was
+// ever archived there, so its deletes must succeed instead of answering 500
+// forever. Any other refusal still fails the delete. With ARCHIVE_BUCKET set, NoSuchBucket means that bucket is misnamed or gone,
+// not that nothing was archived: the copies sit in the right bucket, so a delete
+// that went ahead would leave one for GET to serve once the name is fixed.
+// Driven through the real SDK, so the error shape it matches is the one S3 sends.
+func TestArchiveRemoveTreatsAMissingArchiveBucketAsNothingArchived(t *testing.T) {
+	cases := []struct {
+		name          string
+		archiveBucket string
+		status        int
+		code          string
+		wantPath      string
+		wantErr       bool
+	}{
+		{"parity, no namesake", "", http.StatusNotFound, "NoSuchBucket", "/unit-test-bucket/a.jpg", false},
+		{"parity, access denied", "", http.StatusForbidden, "AccessDenied", "/unit-test-bucket/a.jpg", true},
+		{"single bucket missing", "unit-test-archive", http.StatusNotFound, "NoSuchBucket", "/unit-test-archive/unit-test-bucket/a.jpg", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotPath atomic.Value
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath.Store(r.Method + " " + r.URL.Path)
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>`+tc.code+`</Code><Message>unit test</Message></Error>`)
+			}))
+			defer srv.Close()
+
+			enableArchiveEnv(t)
+			t.Setenv("ARCHIVE_BUCKET", tc.archiveBucket)
+			t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+			var buf bytes.Buffer
+			previous := zlog.Logger
+			zlog.Logger = zerolog.New(&buf)
+			t.Cleanup(func() { zlog.Logger = previous })
+
+			err := NewArchive(NewAwsService()).Remove(context.Background(), "unit-test-bucket", "a.jpg")
+
+			if got, _ := gotPath.Load().(string); got != "DELETE "+tc.wantPath {
+				t.Fatalf("S3 saw %q, want %q", got, "DELETE "+tc.wantPath)
+			}
+			if tc.wantErr && err == nil {
+				t.Fatalf("Remove reported success for %s", tc.code)
+			}
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("Remove: %v, want nil", err)
+				}
+				if !strings.Contains(buf.String(), `"level":"warn"`) || !strings.Contains(buf.String(), "unit-test-bucket") {
+					t.Fatalf("the skipped delete was not logged with its S3 bucket: %s", buf.String())
+				}
 			}
 		})
 	}
@@ -673,33 +736,33 @@ func TestArchiveScope(t *testing.T) {
 		enableArchiveEnv(t)
 
 		// A year of archiving both buckets.
-		t.Setenv("ARCHIVE_ONLY_BUCKETS", "sovtajyeri,dos")
+		t.Setenv("ARCHIVE_ONLY_BUCKETS", "bucket-a,bucket-b")
 		f := &fakeAws{getBody: []byte("archived last year"), headSize: 18}
 		before := NewArchive(f)
 
-		if !before.InScope("dos") {
-			t.Fatal("dos should have been in scope")
+		if !before.InScope("bucket-b") {
+			t.Fatal("bucket-b should have been in scope")
 		}
-		if err := before.Put(context.Background(), "dos", "2025/invoice.pdf", strings.NewReader("archived last year")); err != nil {
+		if err := before.Put(context.Background(), "bucket-b", "2025/invoice.pdf", strings.NewReader("archived last year")); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
 		archivedAt := f.putBucket + "|" + f.putKey
 
-		// Someone drops dos from the list.
-		t.Setenv("ARCHIVE_ONLY_BUCKETS", "sovtajyeri")
+		// Someone drops bucket-b from the list.
+		t.Setenv("ARCHIVE_ONLY_BUCKETS", "bucket-a")
 		after := NewArchive(f)
 
-		if after.InScope("dos") {
-			t.Fatal("dos should no longer be in scope")
+		if after.InScope("bucket-b") {
+			t.Fatal("bucket-b should no longer be in scope")
 		}
 
 		// New writes stop, as intended.
-		if err := after.Put(context.Background(), "dos", "2026/new.pdf", strings.NewReader("x")); !errors.Is(err, ErrArchiveNotInScope) {
+		if err := after.Put(context.Background(), "bucket-b", "2026/new.pdf", strings.NewReader("x")); !errors.Is(err, ErrArchiveNotInScope) {
 			t.Fatalf("a write to an out-of-scope bucket was accepted: %v", err)
 		}
 
 		// Reads do not stop. This is the part that keeps URLs alive.
-		rc, _, err := after.Open(context.Background(), "dos", "2025/invoice.pdf")
+		rc, _, err := after.Open(context.Background(), "bucket-b", "2025/invoice.pdf")
 		if err != nil {
 			t.Fatalf("an object archived before the change is no longer readable: %v", err)
 		}

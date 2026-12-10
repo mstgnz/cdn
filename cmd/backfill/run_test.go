@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -21,6 +24,7 @@ type memStore struct {
 
 	mu      sync.Mutex
 	objects map[string][]byte // "bucket/key"
+	listErr error             // sent as the first listing entry when set
 
 	listerDone chan struct{}
 }
@@ -52,6 +56,10 @@ func (s *memStore) ListObjects(ctx context.Context, bucket string, opts minio.Li
 	}
 	s.mu.Unlock()
 	sort.Slice(infos, func(i, j int) bool { return infos[i].Key < infos[j].Key })
+
+	if s.listErr != nil {
+		infos = append([]minio.ObjectInfo{{Err: s.listErr}}, infos...)
+	}
 
 	ch := make(chan minio.ObjectInfo)
 	go func() {
@@ -96,6 +104,13 @@ type memArchive struct {
 	mu      sync.Mutex
 	objects map[string]int64
 	onPut   func(bucket, key string)
+	putErr  error
+}
+
+func (a *memArchive) held() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.objects)
 }
 
 func (a *memArchive) Enabled() bool         { return true }
@@ -119,6 +134,9 @@ func (a *memArchive) Put(_ context.Context, bucket, key string, body io.Reader) 
 	b, err := io.ReadAll(body)
 	if err != nil {
 		return err
+	}
+	if a.putErr != nil {
+		return a.putErr
 	}
 	a.mu.Lock()
 	a.objects[bucket+"/"+key] = int64(len(b))
@@ -164,6 +182,90 @@ func TestHandleReportsAnObjectThatLeftMinioDuringItsCopy(t *testing.T) {
 	if _, err := archive.Stat(context.Background(), "bucket-a", "a.jpg"); err != nil {
 		t.Fatalf("the archived copy is gone: %v", err)
 	}
+}
+
+// Deleted between the listing and its copy: nothing to copy, nothing to retry.
+func TestHandleCountsAnObjectDeletedBeforeItsCopyAsGone(t *testing.T) {
+	b := newTestRunner(newMemStore(nil), &memArchive{objects: map[string]int64{}}, 0)
+
+	if !b.handle(context.Background(), "bucket-a", minio.ObjectInfo{Key: "gone.jpg", Size: 5}) {
+		t.Fatal("a deleted object held the resume point")
+	}
+	if gone, failed := b.stats.gone.Load(), b.stats.failed.Load(); gone != 1 || failed != 0 {
+		t.Fatalf("gone=%d failed=%d, want 1 and 0", gone, failed)
+	}
+}
+
+// A copy that fails while the object is still there must be retried: it holds
+// the resume point and counts as failed.
+func TestHandleCountsAFailedCopyAsFailed(t *testing.T) {
+	store := newMemStore(map[string]string{"bucket-a/a.jpg": "bytes"})
+	archive := &memArchive{objects: map[string]int64{}, putErr: errors.New("unit test put failure")}
+	b := newTestRunner(store, archive, 0)
+
+	if b.handle(context.Background(), "bucket-a", minio.ObjectInfo{Key: "a.jpg", Size: 5}) {
+		t.Fatal("a failed copy let the resume point pass it")
+	}
+	if gone, failed := b.stats.gone.Load(), b.stats.failed.Load(); gone != 0 || failed != 1 {
+		t.Fatalf("gone=%d failed=%d, want 0 and 1", gone, failed)
+	}
+}
+
+// A listing error means part of the bucket was never seen, so the bucket is
+// not complete even if every listed object was copied.
+func TestRunIsIncompleteAfterAListingError(t *testing.T) {
+	store := newMemStore(map[string]string{"bucket-a/a.jpg": "bytes"})
+	store.listErr = errors.New("unit test listing failure")
+	b := newTestRunner(store, &memArchive{objects: map[string]int64{}}, 0)
+
+	if b.run(context.Background(), "bucket-a", "", newProgressMark("")) {
+		t.Fatal("a bucket with a listing error was reported complete")
+	}
+	if got := b.stats.failed.Load(); got != 1 {
+		t.Fatalf("failed = %d, want 1 for the listing error", got)
+	}
+}
+
+// After the first signal no new copy may start. Objects already queued are left
+// for the next run, and the resume point stays before them.
+func TestRunStartsNoCopyAfterTheStopSignal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		objects := map[string]string{}
+		for n := 1; n <= 6; n++ {
+			objects[fmt.Sprintf("bucket-a/%d.jpg", n)] = "bytes"
+		}
+		store := newMemStore(objects)
+		archive := &memArchive{objects: map[string]int64{}}
+		b := newTestRunner(store, archive, 0)
+		stop := make(chan struct{})
+		b.stop = stop
+
+		// One worker and a queue of four. The signal comes once every other
+		// goroutine is blocked: 1.jpg is being copied, 2-5 wait in the queue and
+		// the feeder waits to queue 6. Signalled earlier, the feeder can drop 6
+		// before queueing it, which is also correct but leaves 4.
+		var once sync.Once
+		archive.onPut = func(string, string) {
+			once.Do(func() {
+				synctest.Wait()
+				close(stop)
+			})
+		}
+
+		mark := newProgressMark("")
+		if b.run(context.Background(), "bucket-a", "", mark) {
+			t.Fatal("a stopped run reported the bucket complete")
+		}
+		if got := archive.held(); got != 1 {
+			t.Fatalf("copied %d objects, want only the one in flight at the signal", got)
+		}
+		if got := b.stats.left.Load(); got != 5 {
+			t.Errorf("left = %d, want 5", got)
+		}
+		if got := mark.position(); got != "1.jpg" {
+			t.Fatalf("resume position = %q, want 1.jpg", got)
+		}
+	})
 }
 
 // A run stopped by -limit must let the lister end, or every stopped bucket

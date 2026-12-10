@@ -69,22 +69,22 @@ func TestAuthFailure(t *testing.T) {
 
 func TestScopedTokenOnOperatorRoute(t *testing.T) {
 	entry := capture(t, map[string]string{"CF-Connecting-IP": "203.0.113.7"}, func(c *http.Request) {
-		ScopedTokenOnOperatorRoute(c, "tedarik")
+		ScopedTokenOnOperatorRoute(c, "bucket-a")
 	})
 
 	assertField(t, entry, "event", EventScopedTokenOnAdmin)
-	assertField(t, entry, "token_bucket", "tedarik")
+	assertField(t, entry, "token_bucket", "bucket-a")
 	assertField(t, entry, "ip", "203.0.113.7")
 }
 
 func TestBucketAccessDenied(t *testing.T) {
 	entry := capture(t, map[string]string{"CF-Connecting-IP": "203.0.113.7"}, func(c *http.Request) {
-		BucketAccessDenied(c, "tedarik", "sovtajyeri")
+		BucketAccessDenied(c, "bucket-a", "bucket-b")
 	})
 
 	assertField(t, entry, "event", EventBucketAccessDenied)
-	assertField(t, entry, "token_bucket", "tedarik")
-	assertField(t, entry, "requested_bucket", "sovtajyeri")
+	assertField(t, entry, "token_bucket", "bucket-a")
+	assertField(t, entry, "requested_bucket", "bucket-b")
 }
 
 // TestUsesTrustedClientIP guards the field that makes these entries actionable:
@@ -118,11 +118,11 @@ func TestNeverLogsCredentials(t *testing.T) {
 		{"general token", "Bearer " + generalToken, func(c *http.Request) {
 			AuthFailure(c, "invalid token")
 		}},
-		{"bucket token", "Bearer tedarik:" + bucketSecret, func(c *http.Request) {
-			ScopedTokenOnOperatorRoute(c, "tedarik")
+		{"bucket token", "Bearer bucket-a:" + bucketSecret, func(c *http.Request) {
+			ScopedTokenOnOperatorRoute(c, "bucket-a")
 		}},
-		{"bucket denied", "Bearer tedarik:" + bucketSecret, func(c *http.Request) {
-			BucketAccessDenied(c, "tedarik", "sovtajyeri")
+		{"bucket denied", "Bearer bucket-a:" + bucketSecret, func(c *http.Request) {
+			BucketAccessDenied(c, "bucket-a", "bucket-b")
 		}},
 	}
 

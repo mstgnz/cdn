@@ -20,6 +20,7 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/mstgnz/cdn/pkg/circuitbreaker"
 	cnf "github.com/mstgnz/cdn/pkg/config"
+	"github.com/mstgnz/cdn/pkg/observability"
 )
 
 // https://docs.aws.amazon.com/amazonglacier/latest/dev/introduction.html
@@ -69,11 +70,17 @@ func NewAwsService() AwsService {
 		tr.ResponseHeaderTimeout = awsResponseHeaderTimeout
 	})
 
-	cfg, _ := config.LoadDefaultConfig(context.TODO(),
+	cfg, err := config.LoadDefaultConfig(context.TODO(),
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
 			cnf.GetEnvOrDefault("AWS_ACCESS_KEY_ID", ""), cnf.GetEnvOrDefault("AWS_SECRET_ACCESS_KEY", ""), "")),
 		config.WithHTTPClient(httpClient),
 	)
+	if err != nil {
+		// The archive stays on: every call fails and says so, and a DELETE answers
+		// 500 rather than leave an archived copy that GET would serve again later.
+		logger := observability.Logger()
+		logger.Error().Err(err).Msg("AWS config did not load; every AWS call, archive deletes included, fails until it is fixed")
+	}
 
 	cb := circuitbreaker.NewCircuitBreaker(
 		"aws-service",

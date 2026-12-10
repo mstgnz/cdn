@@ -21,7 +21,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
-	"github.com/mstgnz/cdn/pkg/batch"
 	bucketname "github.com/mstgnz/cdn/pkg/bucket"
 	"github.com/mstgnz/cdn/pkg/config"
 	"github.com/mstgnz/cdn/pkg/filetype"
@@ -49,7 +48,6 @@ type image struct {
 	mirror       archiveQueue
 	imageService *service.ImageService
 	workerPool   *worker.Pool
-	batchProc    *batch.BatchProcessor
 }
 
 // objectDeleter removes an object from MinIO and from the archive.
@@ -306,7 +304,7 @@ func NewImage(minioClient *minio.Client, archive service.Archive, deleter object
 	wp := worker.NewPool(workerConfig)
 	wp.Start()
 
-	img := &image{
+	return &image{
 		minioClient:  minioClient,
 		archive:      archive,
 		deleter:      deleter,
@@ -314,17 +312,6 @@ func NewImage(minioClient *minio.Client, archive service.Archive, deleter object
 		imageService: imageService,
 		workerPool:   wp,
 	}
-
-	// Initialize batch processor with default config
-	batchConfig := batch.DefaultConfig()
-	batchConfig.BatchSize = 10
-	batchConfig.FlushTimeout = 5 * time.Second
-	bp := batch.NewBatchProcessor(batchConfig, img.processBatch)
-	bp.Start()
-
-	img.batchProc = bp
-
-	return img
 }
 
 func (i image) GetImage(w http.ResponseWriter, r *http.Request) error {
@@ -553,7 +540,7 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 	file, err := httpx.FormFile(r, "file")
 
 	if file == nil || err != nil {
-		return service.Response(w, http.StatusBadRequest, false, "File Not Found!", nil)
+		return refuseUpload(w, r, httpx.FormValue(r, "bucket"), "no_file", nil, "File Not Found!", nil)
 	}
 
 	// The bucket a scoped token owns wins over whatever the form says; a scoped
@@ -565,7 +552,7 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 		return bucketForbidden(w)
 	}
 	if bucket == "" {
-		return service.Response(w, http.StatusBadRequest, false, "Bucket is required", nil)
+		return refuseUpload(w, r, bucket, "no_bucket", nil, "Bucket is required", nil)
 	}
 
 	// Check to see if the bucket already exists. BucketExists returns
@@ -574,28 +561,23 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 	// later PutObject failed with "bucket does not exist").
 	exists, err := i.minioClient.BucketExists(ctx, bucket)
 	if err != nil {
-		return service.Response(w, http.StatusBadRequest, false, "bucket check failed: "+err.Error(), nil)
+		return refuseUpload(w, r, bucket, "bucket_check_failed", err, "bucket check failed: "+err.Error(), nil)
 	}
 	if !exists {
 		// Only a genuinely new bucket is name-checked. Buckets that already exist
 		// predate this rule and must keep working whatever they are called, so the
 		// check sits here rather than on the upload path as a whole.
 		if err := bucketname.Validate(bucket); err != nil {
-			return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+			return refuseUpload(w, r, bucket, "invalid_bucket_name", nil, err.Error(), nil)
 		}
 		if err := i.minioClient.MakeBucket(ctx, bucket, minio.MakeBucketOptions{}); err != nil {
-			return service.Response(w, http.StatusBadRequest, false, "Bucket Not Found And Not Created!", nil)
+			return refuseUpload(w, r, bucket, "bucket_create_failed", err, "Bucket Not Found And Not Created!", nil)
 		}
 	}
 
 	// Validate file
 	if err := validator.ValidateFile(file); err != nil {
-		if valErr, ok := err.(*validator.FileValidationError); ok {
-			return service.Response(w, http.StatusBadRequest, false, valErr.Message, map[string]string{
-				"code": valErr.Code,
-			})
-		}
-		return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+		return refuseInvalidFile(w, r, bucket, err)
 	}
 
 	// No archive-side bucket check here any more. It used to reject the upload
@@ -612,13 +594,13 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 	}(fileBuffer)
 
 	if err != nil {
-		return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+		return refuseUpload(w, r, bucket, "file_open_failed", nil, err.Error(), nil)
 	}
 
 	// Parse the file name and extension
 	parseFileName := strings.Split(file.Filename, ".")
 	if len(parseFileName) < 2 {
-		return service.Response(w, http.StatusBadRequest, false, "File extension not found!", nil)
+		return refuseUpload(w, r, bucket, "no_extension", nil, "File extension not found!", nil)
 	}
 
 	// Generate random name and construct object name
@@ -642,12 +624,7 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 	if fileContent, err := io.ReadAll(fileBuffer); err == nil {
 		// Validate file content
 		if err := validator.ValidateFileContent(fileContent); err != nil {
-			if valErr, ok := err.(*validator.FileValidationError); ok {
-				return service.Response(w, http.StatusBadRequest, false, valErr.Message, map[string]string{
-					"code": valErr.Code,
-				})
-			}
-			return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+			return refuseInvalidFile(w, r, bucket, err)
 		}
 
 		_, _ = fileBuffer.Seek(0, 0)
@@ -659,7 +636,7 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 		// files pass through untouched.
 		orjWidth, orjHeight, verr := i.validateImageContent(file.Filename, fileContent)
 		if verr != nil {
-			return service.Response(w, http.StatusBadRequest, false, "invalid image content", map[string]string{
+			return refuseUpload(w, r, bucket, "invalid_image_content", nil, "invalid image content", map[string]string{
 				"code": "INVALID_IMAGE_CONTENT",
 			})
 		}
@@ -714,7 +691,7 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 	minioResult := "Minio Successfully Uploaded"
 
 	if err != nil {
-		return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+		return refuseUpload(w, r, bucket, "store_failed", err, err.Error(), nil)
 	}
 
 	url := config.GetEnvOrDefault("APP_URL", "http://localhost:9090")
@@ -740,12 +717,12 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 	// Parse request body
 	var req UploadUrlRequest
 	if err := httpx.BindBody(r, &req); err != nil {
-		return service.Response(w, http.StatusBadRequest, false, "Invalid request body", nil)
+		return refuseUpload(w, r, "", "invalid_body", nil, "Invalid request body", nil)
 	}
 
 	// Validate request
 	if err := validator.ValidateStruct(req); err != nil {
-		return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+		return refuseUpload(w, r, req.Bucket, "invalid_request", nil, err.Error(), nil)
 	}
 
 	// Reconcile the body with the token before anything acts on req.Bucket.
@@ -754,7 +731,7 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 		return bucketForbidden(w)
 	}
 	if bucketName == "" {
-		return service.Response(w, http.StatusBadRequest, false, "Bucket is required", nil)
+		return refuseUpload(w, r, bucketName, "no_bucket", nil, "Bucket is required", nil)
 	}
 	req.Bucket = bucketName
 
@@ -762,22 +739,22 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 	// metadata targets before any request is made. Ordered before the MinIO
 	// call so it is exercised without a live storage backend.
 	if err := validator.ValidateUploadURL(req.URL); err != nil {
-		return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+		return refuseUpload(w, r, req.Bucket, "url_refused", nil, err.Error(), nil)
 	}
 
 	// Check to see if the bucket already exists (create when genuinely missing;
 	// BucketExists returns (false, nil) in that case).
 	exists, err := i.minioClient.BucketExists(ctx, req.Bucket)
 	if err != nil {
-		return service.Response(w, http.StatusBadRequest, false, "bucket check failed: "+err.Error(), nil)
+		return refuseUpload(w, r, req.Bucket, "bucket_check_failed", err, "bucket check failed: "+err.Error(), nil)
 	}
 	if !exists {
 		// See UploadImage: the name rule applies to bucket creation only.
 		if err := bucketname.Validate(req.Bucket); err != nil {
-			return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+			return refuseUpload(w, r, req.Bucket, "invalid_bucket_name", nil, err.Error(), nil)
 		}
 		if err := i.minioClient.MakeBucket(ctx, req.Bucket, minio.MakeBucketOptions{}); err != nil {
-			return service.Response(w, http.StatusBadRequest, false, "Bucket Not Found And Not Created!", nil)
+			return refuseUpload(w, r, req.Bucket, "bucket_create_failed", err, "Bucket Not Found And Not Created!", nil)
 		}
 	}
 
@@ -787,7 +764,8 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 	httpClient := validator.NewSafeHTTPClient(30 * time.Second)
 	res, err := httpClient.Get(req.URL)
 	if err != nil {
-		return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+		// No cause logged: the error quotes the URL, which can carry a token.
+		return refuseUpload(w, r, req.Bucket, "url_fetch_failed", nil, err.Error(), nil)
 	}
 	defer res.Body.Close()
 
@@ -795,7 +773,7 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 	maxSize := config.GetEnvAsIntOrDefault("MAX_FILE_SIZE", int(validator.DefaultMaxFileSize))
 	content, err := io.ReadAll(io.LimitReader(res.Body, int64(maxSize)))
 	if err != nil {
-		return service.Response(w, http.StatusBadRequest, false, "Failed to read content from URL", nil)
+		return refuseUpload(w, r, req.Bucket, "url_read_failed", nil, "Failed to read content from URL", nil)
 	}
 
 	// Automatically detect content type
@@ -820,14 +798,14 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 		// Try to extract extension from URL if content type is not recognized
 		extension = filetype.GetExtensionFromURL(req.URL)
 		if !filetype.IsValidExtension(extension) {
-			return service.Response(w, http.StatusBadRequest, false, "Unsupported or unrecognized file type", nil)
+			return refuseUpload(w, r, req.Bucket, "unsupported_type", nil, "Unsupported or unrecognized file type", nil)
 		}
 	}
 
 	// If the resolved type is an image, the downloaded bytes must be a valid
 	// image; non-image content uploads unchanged.
 	if _, _, verr := i.validateImageContent("f."+extension, content); verr != nil {
-		return service.Response(w, http.StatusBadRequest, false, "invalid image content", map[string]string{
+		return refuseUpload(w, r, req.Bucket, "invalid_image_content", nil, "invalid image content", map[string]string{
 			"code": "INVALID_IMAGE_CONTENT",
 		})
 	}
@@ -849,7 +827,7 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 	// Upload with PutObject
 	minioResult, err := i.minioClient.PutObject(ctx, req.Bucket, objectName, contentReader, int64(len(content)), minio.PutObjectOptions{ContentType: contentType})
 	if err != nil {
-		return service.Response(w, http.StatusBadRequest, false, err.Error(), nil)
+		return refuseUpload(w, r, req.Bucket, "store_failed", err, err.Error(), nil)
 	}
 
 	url := config.GetEnvOrDefault("APP_URL", "http://localhost:9090")
@@ -991,29 +969,6 @@ func (i *image) ResizeImage(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// processBatch handles batch processing of items
-func (i *image) processBatch(items []batch.BatchItem) []batch.BatchItem {
-	// Process items in parallel using goroutines
-	var wg sync.WaitGroup
-	for idx := range items {
-		wg.Add(1)
-		go func(item *batch.BatchItem) {
-			defer wg.Done()
-
-			// Process the item based on its type
-			switch data := item.Data.(type) {
-			case *ImageProcessRequest:
-				// Process image
-				err := processImage(data, i)
-				item.Error = err
-				item.Success = err == nil
-			}
-		}(&items[idx])
-	}
-	wg.Wait()
-	return items
-}
-
 // processImage resizes req.File and stores the output in req.Result.
 //
 // Keeping the result was the whole point and it used to be dropped: the resized
@@ -1039,7 +994,7 @@ func processImage(req *ImageProcessRequest, i *image) error {
 func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 	form, err := httpx.MultipartForm(r)
 	if err != nil {
-		return service.Response(w, http.StatusBadRequest, false, "Invalid form data", nil)
+		return refuseUpload(w, r, "", "invalid_form", nil, "Invalid form data", nil)
 	}
 
 	requestedBucket := ""
@@ -1051,7 +1006,7 @@ func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 		return bucketForbidden(w)
 	}
 	if bucketName == "" {
-		return service.Response(w, http.StatusBadRequest, false, "Bucket is required", nil)
+		return refuseUpload(w, r, bucketName, "no_bucket", nil, "Bucket is required", nil)
 	}
 
 	path := form.Value["path"]
@@ -1065,21 +1020,21 @@ func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 	// Check bucket existence
 	exists, err := i.minioClient.BucketExists(context.Background(), bucketName)
 	if err != nil || !exists {
-		return service.Response(w, http.StatusBadRequest, false, "Bucket not found", nil)
+		return refuseUpload(w, r, bucketName, "bucket_not_found", err, "Bucket not found", nil)
 	}
 
 	// See UploadImage on why the archive bucket is no longer a precondition.
 
 	files := form.File["files"]
 	if len(files) == 0 {
-		return service.Response(w, http.StatusBadRequest, false, "No files provided", nil)
+		return refuseUpload(w, r, bucketName, "no_files", nil, "No files provided", nil)
 	}
 
 	// Cap the batch size so a huge multipart request cannot pre-allocate an
 	// unbounded result channel / slice (memory DoS).
 	maxBatch := config.GetEnvAsIntOrDefault("MAX_BATCH_FILES", 100)
 	if maxBatch > 0 && len(files) > maxBatch {
-		return service.Response(w, http.StatusBadRequest, false, fmt.Sprintf("Too many files in one batch (max %d)", maxBatch), nil)
+		return refuseUpload(w, r, bucketName, "too_many_files", nil, fmt.Sprintf("Too many files in one batch (max %d)", maxBatch), nil)
 	}
 
 	results := make([]map[string]any, 0)
@@ -1105,6 +1060,7 @@ func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 
 			// Validate file
 			if err := validator.ValidateFile(file); err != nil {
+				logUploadRefusal(r, bucketName, invalidFileReason(err), nil)
 				result["success"] = false
 				result["error"] = err.Error()
 				resultChan <- result
@@ -1114,6 +1070,7 @@ func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 			// Process and upload file
 			fileContent, err := file.Open()
 			if err != nil {
+				logUploadRefusal(r, bucketName, "file_open_failed", nil)
 				result["success"] = false
 				result["error"] = err.Error()
 				resultChan <- result
@@ -1143,12 +1100,14 @@ func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 			if service.IsImageFile(file.Filename) {
 				raw, readErr := io.ReadAll(fileContent)
 				if readErr != nil {
+					logUploadRefusal(r, bucketName, "file_read_failed", nil)
 					result["success"] = false
 					result["error"] = readErr.Error()
 					resultChan <- result
 					return
 				}
 				if _, _, verr := i.validateImageContent(file.Filename, raw); verr != nil {
+					logUploadRefusal(r, bucketName, "invalid_image_content", nil)
 					result["success"] = false
 					result["error"] = "invalid image content"
 					resultChan <- result
@@ -1179,6 +1138,7 @@ func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 			)
 
 			if err != nil {
+				logUploadRefusal(r, bucketName, "store_failed", err)
 				result["success"] = false
 				result["error"] = err.Error()
 				resultChan <- result

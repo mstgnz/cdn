@@ -69,6 +69,10 @@ func TestPrometheusMiddleware_UsesRoutePattern(t *testing.T) {
 // the standard Prometheus text format (not the previous proto debug string,
 // and not a 500 on a partial gather error).
 func TestMetricsHandler_ServesExpositionFormat(t *testing.T) {
+	// A labelled counter is exported only once a series exists; make one here
+	// rather than depend on another test having run first.
+	RequestCounter.WithLabelValues("GET", "/unit-test", "200").Inc()
+
 	rec := httptest.NewRecorder()
 	MetricsHandler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	resp := rec.Result()

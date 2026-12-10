@@ -21,10 +21,6 @@ func (s stubCache) Set(string, []byte, time.Duration) error { return nil }
 func (s stubCache) Delete(string) error                     { return nil }
 func (s stubCache) FlushAll() error                         { return nil }
 func (s stubCache) Close() error                            { return nil }
-func (s stubCache) GetResizedImage(string, string, uint, uint) ([]byte, error) {
-	return nil, nil
-}
-func (s stubCache) SetResizedImage(string, string, uint, uint, []byte) error { return nil }
 
 // A missing key is (nil, nil), not an error. This adapter backs the rate
 // limiter, where the first request from any client IP is a miss by definition,

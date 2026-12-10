@@ -11,6 +11,9 @@ hostwatch.env.*
 config/tokens.json
 config/tokens-*.json
 
+# Saved image archives: 79 MB that `COPY . .` would send with every build.
+docker/images/
+
 # Version control
 .git
 .gitignore

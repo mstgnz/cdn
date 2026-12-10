@@ -109,38 +109,6 @@ var (
 		[]string{"job_type"},
 	)
 
-	// Batch Processor Metrics
-	BatchProcessorQueueSize = promauto.NewGauge(
-		prometheus.GaugeOpts{
-			Name: "batch_processor_queue_size",
-			Help: "Current number of items in the batch processor queue",
-		},
-	)
-
-	BatchProcessingDuration = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:    "batch_processing_duration_seconds",
-			Help:    "Duration of batch processing in seconds",
-			Buckets: []float64{.01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
-		},
-		[]string{"status"},
-	)
-
-	BatchItemsProcessed = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "batch_items_processed_total",
-			Help: "Total number of items processed by the batch processor",
-		},
-		[]string{"status"},
-	)
-
-	BatchRetries = promauto.NewCounter(
-		prometheus.CounterOpts{
-			Name: "batch_retries_total",
-			Help: "Total number of batch retries",
-		},
-	)
-
 	// Cache Metrics
 	CacheOperations = promauto.NewCounterVec(
 		prometheus.CounterOpts{

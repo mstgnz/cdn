@@ -17,8 +17,6 @@ type CacheService interface {
 	Get(key string) ([]byte, error)
 	Set(key string, value []byte, expiration time.Duration) error
 	Delete(key string) error
-	GetResizedImage(bucket, path string, width, height uint) ([]byte, error)
-	SetResizedImage(bucket, path string, width, height uint, data []byte) error
 	FlushAll() error
 	Close() error
 }
@@ -205,17 +203,6 @@ func (c *redisCache) Delete(key string) error {
 
 	err = c.client.Del(ctx, key).Err()
 	return err
-}
-
-func (c *redisCache) GetResizedImage(bucket, path string, width, height uint) ([]byte, error) {
-	key := fmt.Sprintf("resize:%s:%s:%d:%d", bucket, path, width, height)
-	return c.Get(key)
-}
-
-func (c *redisCache) SetResizedImage(bucket, path string, width, height uint, data []byte) error {
-	key := fmt.Sprintf("resize:%s:%s:%d:%d", bucket, path, width, height)
-	// Cache for 24 hours
-	return c.Set(key, data, 24*time.Hour)
 }
 
 func (c *redisCache) FlushAll() error {

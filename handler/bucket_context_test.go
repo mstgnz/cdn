@@ -33,7 +33,7 @@ func runResolveBucket(t *testing.T, principal *service.Principal, requested stri
 func TestResolveBucketGeneralTokenUnchanged(t *testing.T) {
 	general := &service.Principal{}
 
-	for _, requested := range []string{"tedarik", "sovtajyeri", "anything-at-all", ""} {
+	for _, requested := range []string{"bucket-a", "bucket-b", "anything-at-all", ""} {
 		got, err := runResolveBucket(t, general, requested)
 		if err != nil {
 			t.Errorf("general token rejected bucket %q: %v", requested, err)
@@ -48,17 +48,17 @@ func TestResolveBucketGeneralTokenUnchanged(t *testing.T) {
 // bucket-aware middleware: it must behave like the general token, not like a
 // scoped principal for an empty bucket.
 func TestResolveBucketNoPrincipalUnchanged(t *testing.T) {
-	got, err := runResolveBucket(t, nil, "tedarik")
+	got, err := runResolveBucket(t, nil, "bucket-a")
 	if err != nil {
 		t.Fatalf("missing principal rejected: %v", err)
 	}
-	if got != "tedarik" {
-		t.Fatalf("got %q, want %q", got, "tedarik")
+	if got != "bucket-a" {
+		t.Fatalf("got %q, want %q", got, "bucket-a")
 	}
 }
 
 func TestResolveBucketScopedToken(t *testing.T) {
-	scoped := &service.Principal{Scoped: true, Bucket: "tedarik"}
+	scoped := &service.Principal{Scoped: true, Bucket: "bucket-a"}
 
 	cases := []struct {
 		name      string
@@ -66,13 +66,13 @@ func TestResolveBucketScopedToken(t *testing.T) {
 		want      string
 		wantErr   bool
 	}{
-		{"omitted falls back to the token bucket", "", "tedarik", false},
-		{"matching bucket is allowed", "tedarik", "tedarik", false},
-		{"padded matching bucket is allowed", "  tedarik  ", "tedarik", false},
-		{"another bucket is refused", "sovtajyeri", "", true},
-		{"case difference is refused", "Tedarik", "", true},
-		{"prefix of the bucket is refused", "tedari", "", true},
-		{"bucket with the token bucket as prefix is refused", "tedarik-2", "", true},
+		{"omitted falls back to the token bucket", "", "bucket-a", false},
+		{"matching bucket is allowed", "bucket-a", "bucket-a", false},
+		{"padded matching bucket is allowed", "  bucket-a  ", "bucket-a", false},
+		{"another bucket is refused", "bucket-b", "", true},
+		{"case difference is refused", "Bucket-A", "", true},
+		{"prefix of the bucket is refused", "bucket-", "", true},
+		{"bucket with the token bucket as prefix is refused", "bucket-a-2", "", true},
 	}
 
 	for _, c := range cases {
@@ -101,7 +101,7 @@ func TestResolveBucketScopedToken(t *testing.T) {
 // audit package itself: a denial has to reach the log, and an allowed request
 // must stay silent so the event keeps meaning something.
 func TestResolveBucketEmitsAuditEventOnDenial(t *testing.T) {
-	scoped := &service.Principal{Scoped: true, Bucket: "tedarik"}
+	scoped := &service.Principal{Scoped: true, Bucket: "bucket-a"}
 
 	withCapturedLog := func(requested string) string {
 		var buf bytes.Buffer
@@ -113,15 +113,15 @@ func TestResolveBucketEmitsAuditEventOnDenial(t *testing.T) {
 		return buf.String()
 	}
 
-	denied := withCapturedLog("sovtajyeri")
+	denied := withCapturedLog("bucket-b")
 	if !strings.Contains(denied, audit.EventBucketAccessDenied) {
 		t.Errorf("denial did not emit %q: %s", audit.EventBucketAccessDenied, denied)
 	}
-	if !strings.Contains(denied, "tedarik") || !strings.Contains(denied, "sovtajyeri") {
+	if !strings.Contains(denied, "bucket-a") || !strings.Contains(denied, "bucket-b") {
 		t.Errorf("denial entry is missing one of the bucket names: %s", denied)
 	}
 
-	if allowed := withCapturedLog("tedarik"); strings.Contains(allowed, audit.EventBucketAccessDenied) {
+	if allowed := withCapturedLog("bucket-a"); strings.Contains(allowed, audit.EventBucketAccessDenied) {
 		t.Errorf("an allowed request emitted a denial event: %s", allowed)
 	}
 }
