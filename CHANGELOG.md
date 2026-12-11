@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **The guides moved to `docs/guides/`.** `docs/api.md`, `archive.md`, `deployment.md`,
+  `migration.md`, `testing.md`, `troubleshooting.md`, `mc.md`, `glacier-usage.md`,
+  `glacier-cli-usage.md` and the root `glacier-with-cli.md` now live under `docs/guides/`,
+  and `docs/README.md` indexes them. Update any bookmark or link to the old paths.
+  `make docs-check` lints the documentation.
+
 ## [1.14.2] - 2026-12-11
 
 ### Fixed

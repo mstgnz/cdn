@@ -151,7 +151,7 @@ services:
   #   HOSTWATCH_* settings             in hostwatch.env, see hostwatch.env.example
   #
   # Its own env file keeps the SMTP password out of the API replicas'
-  # environment. See docs/deployment.md, "Host monitoring".
+  # environment. See docs/guides/deployment.md, "Host monitoring".
   hostwatch:
     build:
       context: .

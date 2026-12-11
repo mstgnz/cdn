@@ -1,5 +1,5 @@
 // Command hostwatch mails an operator when the host's disk, inode or memory
-// usage crosses a threshold. See docs/deployment.md, "Host monitoring".
+// usage crosses a threshold. See docs/guides/deployment.md, "Host monitoring".
 package main
 
 import (

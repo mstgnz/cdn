@@ -1,3 +1,12 @@
+---
+title: Testing Guide
+audience: public
+status: active
+owner: mesut
+updated: 2026-09-25
+lang: en
+---
+
 # Testing Guide
 
 ## Prerequisites

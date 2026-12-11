@@ -1,3 +1,12 @@
+---
+title: AWS Glacier File Retrieval Guide
+audience: public
+status: active
+owner: mesut
+updated: 2026-08-03
+lang: en
+---
+
 # AWS Glacier File Retrieval Guide
 
 > **This is not the cold storage archive.** Two unrelated things share the word

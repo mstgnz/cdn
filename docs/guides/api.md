@@ -1,8 +1,17 @@
+---
+title: CDN API Documentation
+audience: public
+status: active
+owner: mesut
+updated: 2026-12-11
+lang: en
+---
+
 # CDN API Documentation
 
 ## Base URL
 
-```
+```text
 http://localhost:9090
 ```
 
@@ -10,7 +19,7 @@ http://localhost:9090
 
 All protected endpoints require an authentication token in the header:
 
-```
+```text
 Authorization: Bearer <your-token>
 ```
 
@@ -24,7 +33,7 @@ The server requires a non-empty `TOKEN` environment variable and refuses to boot
 
 ### Rate Limit Headers
 
-```
+```text
 X-RateLimit-Limit: 100
 X-RateLimit-Remaining: 95
 X-RateLimit-Reset: 1640995200

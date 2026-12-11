@@ -1,3 +1,12 @@
+---
+title: Upgrade Guide
+audience: public
+status: active
+owner: mesut
+updated: 2026-08-03
+lang: en
+---
+
 # Upgrade Guide
 
 This project is deployed with Docker Compose (three `api` replicas behind an
@@ -104,7 +113,7 @@ following require action **before** deploying:
 New optional environment variables (all have safe defaults, so an unchanged
 `.env` still boots): `MINIO_USE_SSL`, `MAX_BATCH_FILES`, `READ_BUFFER_SIZE_KB`,
 `MAX_RESIZE_DIMENSION`, `OPTIMIZE_*`, `IMAGICK_*`, `UPLOAD_URL_ALLOW_PRIVATE`.
-See [`.env.example`](../.env.example) for the full list and defaults.
+See [`.env.example`](../../.env.example) for the full list and defaults.
 
 Nothing in the upload/get/delete HTTP contract changed: requests without the new
 `optimize` parameter behave exactly as before.

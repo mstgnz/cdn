@@ -261,7 +261,7 @@ usually already taken by someone else, and no amount of retrying will free them.
 The way out is to set ARCHIVE_BUCKET to a single name you can register, which
 holds every bucket under a "<minio-bucket>/" prefix. Decide before transferring
 anything: the mapping is resolved fresh on every read, so changing it later
-strands whatever was already archived. See docs/archive.md.
+strands whatever was already archived. See docs/guides/archive.md.
 `)
 }
 

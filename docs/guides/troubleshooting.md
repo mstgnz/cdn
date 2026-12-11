@@ -1,3 +1,12 @@
+---
+title: Troubleshooting Guide
+audience: public
+status: active
+owner: mesut
+updated: 2026-12-10
+lang: en
+---
+
 # Troubleshooting Guide
 
 ## Common Issues and Solutions

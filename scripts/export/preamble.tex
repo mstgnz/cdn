@@ -1,0 +1,65 @@
+% Preamble for prose document export. Consumed by export-doc.sh, which
+% substitutes the tokens below before handing the file to pandoc.
+%
+%   __CLASSIFICATION__  the banner text, or DRAFT/empty
+%   __DOCTITLE__        the document title, for the running header
+%   __FOOTNOTE__        the provenance line in the footer
+%
+% Never edit a generated PDF. Edit the markdown, rerun the exporter.
+
+% Only packages that ship with a BasicTeX install are used here. The standard
+% travels to other machines, and a preamble that needs `tlmgr install` on
+% arrival is a preamble that stops being run.
+\usepackage{fancyhdr}
+\usepackage{xcolor}
+
+% Page count without the `lastpage` package: a label dropped on the final page.
+\AtEndDocument{\label{docstdlastpage}}
+
+\definecolor{stampred}{HTML}{B3261E}
+\definecolor{rulegrey}{HTML}{9E9E9E}
+\definecolor{textgrey}{HTML}{5F6368}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.4pt}
+\renewcommand{\headrule}{\color{rulegrey}\hrule height \headrulewidth}
+\renewcommand{\footrule}{\color{rulegrey}\hrule height \footrulewidth}
+
+\fancyhead[L]{\footnotesize\color{textgrey}__DOCTITLE__}
+\fancyhead[R]{\footnotesize\color{stampred}\bfseries __CLASSIFICATION__}
+\fancyfoot[L]{\scriptsize\color{textgrey}__FOOTNOTE__}
+\fancyfoot[R]{\scriptsize\color{textgrey}\thepage\ / \pageref*{docstdlastpage}}
+
+% The title page carries the same stamp, otherwise a cover sheet detached from
+% the body reads as unclassified.
+\fancypagestyle{plain}{%
+  \fancyhf{}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0.4pt}%
+  \fancyhead[R]{\footnotesize\color{stampred}\bfseries __CLASSIFICATION__}%
+  \fancyfoot[L]{\scriptsize\color{textgrey}__FOOTNOTE__}%
+  \fancyfoot[R]{\scriptsize\color{textgrey}\thepage\ / \pageref*{docstdlastpage}}%
+}
+
+% Tables that run wide are still readable rather than clipped.
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.2}
+
+% Georgia and most text faces have no check mark, and a permission matrix full
+% of them is exactly where one gets typed. XeLaTeX lets a character be made
+% active and redefined, which gives a per-glyph fallback without pulling in
+% `newunicodechar` (not present in a BasicTeX install). fontspec is already
+% loaded by pandoc for this engine.
+\newfontfamily\docstdfallback{Menlo}
+\catcode`✓=\active \def✓{{\docstdfallback\symbol{"2713}}}
+\catcode`✗=\active \def✗{{\docstdfallback\symbol{"2717}}}
+\catcode`✔=\active \def✔{{\docstdfallback\symbol{"2714}}}
+\catcode`✘=\active \def✘{{\docstdfallback\symbol{"2718}}}
+\catcode`→=\active \def→{{\docstdfallback\symbol{"2192}}}
+
+% No single line of a paragraph left alone at the top or bottom of a page.
+\widowpenalty=10000
+\clubpenalty=10000
+\brokenpenalty=10000

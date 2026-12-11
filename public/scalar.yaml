@@ -205,7 +205,7 @@ paths:
         - Two validation gates, neither client-controlled: the extension
           allowlist above, and the file's own leading bytes. The multipart
           `Content-Type` is not one of them; it is a string the caller writes and
-          was dropped as a gate in 1.11.0. See docs/api.md.
+          was dropped as a gate in 1.11.0. See docs/guides/api.md.
         - Optimization is opt-in per request via `optimize=true`, not automatic.
       tags:
         - File

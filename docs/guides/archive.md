@@ -1,3 +1,12 @@
+---
+title: Cold Storage Archive
+audience: public
+status: active
+owner: mesut
+updated: 2026-12-10
+lang: en
+---
+
 # Cold Storage Archive
 
 MinIO holds the recent window, S3 holds everything. A URL keeps working after its
@@ -16,7 +25,7 @@ alone, exactly as before, and says so once at boot. Nothing warns, nothing fails
 
 ## How it works
 
-```
+```text
 upload  ──► MinIO ──► 201 ──► mirror queue ──► S3 (Glacier Instant Retrieval)
                                                    ▲
 read    ──► MinIO ──miss───────────────────────────┘   (streamed through, never copied back)
@@ -238,7 +247,7 @@ continues a dry run and must never be given to an `-apply` run.
 
 Progress is printed on an interval and the run ends with a summary:
 
-```
+```text
 [4m12s] scanned=182400 uploaded=181902 skipped=498 gone=0 failed=0 outside=0 78.3 GiB  738 obj/s  resume='photos/2024/05/x.jpg'
 ```
 

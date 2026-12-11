@@ -1,3 +1,12 @@
+---
+title: Deployment Guide
+audience: public
+status: active
+owner: mesut
+updated: 2026-09-24
+lang: en
+---
+
 # Deployment Guide
 
 ## Prerequisites
@@ -51,7 +60,7 @@ RATE_LIMIT_DURATION=1     # window length in MINUTES (not seconds)
 UPLOAD_RATE_LIMIT=50      # stricter limit for upload endpoints
 ```
 
-See [`.env.example`](../.env.example) for the complete list of variables and
+See [`.env.example`](../../.env.example) for the complete list of variables and
 their defaults.
 
 ## Test Environment Setup

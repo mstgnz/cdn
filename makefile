@@ -12,6 +12,11 @@ ci:
 e2e:
 	bash scripts/e2e-local.sh
 
+# The documentation standard's linter. Run at the end of a task, never on commit or in CI.
+.PHONY: docs-check
+docs-check:
+	@./scripts/check-docs.sh
+
 build:
 	docker-compose build
 

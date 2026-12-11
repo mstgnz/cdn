@@ -1,3 +1,12 @@
+---
+title: AWS Glacier CLI Usage Guide
+audience: public
+status: active
+owner: mesut
+updated: 2026-08-03
+lang: en
+---
+
 # AWS Glacier CLI Usage Guide
 
 > **This is not the cold storage archive.** It covers the legacy Glacier **Vault**
@@ -235,7 +244,7 @@ aws glacier get-job-output \
 
 ### 1. Background Download Manager Script
 
-````bash
+```bash
 #!/bin/bash
 
 # background-glacier-manager.sh
@@ -497,6 +506,7 @@ case "$1" in
         echo "Download directory: $DOWNLOAD_DIR"
         ;;
 esac
+```
 
 ### 2. Simple Background Download Script
 
@@ -593,7 +603,7 @@ echo "Stop download: kill $BACKGROUND_PID"
 
 # Save PID for later reference
 echo "$BACKGROUND_PID" > "$DOWNLOAD_DIR/download-${ARCHIVE_ID}.pid"
-````
+```
 
 ### 3. System Service Setup (Linux)
 

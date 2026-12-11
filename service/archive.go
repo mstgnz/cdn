@@ -284,7 +284,7 @@ func (a *archive) InScope(bucket string) bool {
 // ARCHIVE_BUCKET puts everything in one bucket under a "<minio-bucket>/" prefix,
 // and is the recommended option: S3 bucket names are unique across every AWS
 // account, while MinIO's are only unique locally, so an ordinary name cannot
-// always be recreated on the S3 side. docs/archive.md has the full argument.
+// always be recreated on the S3 side. docs/guides/archive.md has the full argument.
 //
 // Whichever is chosen, it has to stay chosen. This reads the configuration as it
 // is now, so a deployment that switches layouts leaves everything already

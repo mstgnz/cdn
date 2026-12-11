@@ -1,3 +1,12 @@
+---
+title: MinIO Client (mc) Installation and Usage
+audience: public
+status: active
+owner: mesut
+updated: 2026-08-03
+lang: en
+---
+
 # MinIO Client (mc) Installation and Usage
 
 MinIO Client (mc) is a command-line tool for MinIO and S3-compatible storage services.

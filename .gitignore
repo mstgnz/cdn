@@ -20,3 +20,7 @@ config/tokens-*.json
 # Saved image archives (docker load -i), kept locally because the registries no
 # longer serve them anonymously.
 docker/images/
+
+# Agent instructions stay on the maintainer's disk in this public repository.
+CLAUDE.md
+.claude/
