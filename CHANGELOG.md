@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.14.2] - 2026-12-11
+
 ### Fixed
 
 - **`POST /archive` no longer reports a final status for an error.** A MinIO
