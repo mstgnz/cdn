@@ -17,6 +17,16 @@ e2e:
 docs-check:
 	@./scripts/check-docs.sh
 
+# Bucket-scoped tokens, edited with the rules boot applies (cmd/tokens):
+#   make tokens ARGS="add -bucket tedarik -label 'supply app'"
+#   make tokens ARGS="rotate -bucket tedarik"     make tokens ARGS=list
+# The api service mounts config/ read-only; only this one-off container writes it.
+# Restart the api afterwards: the file is read at boot. `@` and -T keep stdout to
+# the credential line alone: no echoed recipe, no TTY turning \n into \r\n.
+.PHONY: tokens
+tokens:
+	@docker compose run --rm --no-deps -T -v "$(CURDIR)/config:/work" --entrypoint ./tokens api -file /work/tokens.json $(ARGS)
+
 build:
 	docker-compose build
 

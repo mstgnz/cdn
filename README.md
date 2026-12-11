@@ -215,14 +215,29 @@ curl -X POST http://localhost:9090/upload \
   request, so a token stops working the moment it passes without waiting for a
   restart. Omit the field for a token that never expires.
 
-Setup:
+Setup, with the `tokens` command (`cmd/tokens`, shipped in the image as
+`/app/tokens`):
 
 ```bash
-cp config/tokens.template.json config/tokens.json
-openssl rand -hex 32          # generate a token per bucket
-$EDITOR config/tokens.json
-docker compose up -d --build  # the file is read once at boot
+make tokens ARGS="add -bucket tedarik -label 'supply app'"
+make tokens ARGS="add -bucket tramer -expires 2027-06-30T00:00:00Z"
+make tokens ARGS="rotate -bucket tedarik"   # new secret, label and expiry kept
+make tokens ARGS="remove -bucket tramer"
+make tokens ARGS=list                       # bucket, label, expiry; never a secret
+make tokens ARGS=check                      # validate the file as boot would
+docker compose restart api                  # the file is read once at boot
 ```
+
+`add` and `rotate` print the credential once, on stdout, as `<bucket>:<secret>`:
+the value a caller sends after `Bearer `. The tool validates the file before and
+after every change with the rules boot applies, refuses to edit a file that is
+already invalid, keeps the previous version as `config/tokens-backup.json`, and
+replaces the file atomically under a lock. On `rotate`, `-expires ""` removes the
+expiry and `-label ""` the label. `make tokens` runs the api image with
+`config/` mounted writable for that one container only; the running replicas
+keep their read-only mount. Elsewhere run the binary directly:
+`tokens -file <path> <command>`, or `go run ./cmd/tokens`. The file can still be
+written by hand in the format below.
 
 ```json
 {

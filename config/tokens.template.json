@@ -1,5 +1,6 @@
 {
   "_comment": [
+    "Prefer the tokens command to editing by hand: make tokens ARGS=\"add -bucket <name>\" creates and edits config/tokens.json with the rules boot applies.",
     "Copy this file to config/tokens.json and fill in real values.",
     "config/tokens.json is git-ignored and docker-ignored: it is mounted at runtime, never baked into the image.",
     "Each token authorizes writes (upload, delete) to exactly one bucket. Callers send it as: Authorization: Bearer <bucket>:<token>",

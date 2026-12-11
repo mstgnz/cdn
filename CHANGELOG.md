@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`tokens`, a command that edits the bucket-scoped token file.** `add`,
+  `rotate`, `remove`, `list` and `check` change `config/tokens.json` with the
+  rules boot applies, so an edit can no longer leave a file that stops the
+  service at the next restart. A new secret is 32 random bytes in hex, printed
+  once on stdout as `<bucket>:<secret>`; `list` never prints one. The previous
+  file is kept as `tokens-backup.json` and the file is replaced atomically under
+  a lock. Ships in the image as `/app/tokens`; on a compose host run it with
+  `make tokens ARGS="add -bucket <name>"`. HTTP behaviour is unchanged.
+
 ## [1.14.3] - 2026-12-11
 
 ### Fixed

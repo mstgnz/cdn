@@ -84,6 +84,10 @@ RUN CGO_ENABLED=1 GOOS=linux go build -o backfill ./cmd/backfill
 # does: adopting cold storage must not be a one-way door.
 RUN CGO_ENABLED=1 GOOS=linux go build -o restore ./cmd/restore
 
+# tokens edits config/tokens.json with the same rules boot applies. It links no
+# ImageMagick, so it builds static; `make tokens` runs it on the host's config.
+RUN CGO_ENABLED=0 GOOS=linux go build -o tokens ./cmd/tokens
+
 # Stage 2: the image that ships.
 #
 # Same Debian release as the build stage on purpose: the binary and the
@@ -174,6 +178,7 @@ WORKDIR /app
 COPY --from=build /app/main ./main
 COPY --from=build /app/backfill ./backfill
 COPY --from=build /app/restore ./restore
+COPY --from=build /app/tokens ./tokens
 COPY --from=build /app/public ./public
 
 EXPOSE 9090

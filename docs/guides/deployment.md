@@ -384,7 +384,9 @@ an admin UI off the public internet.
 
 **`TOKEN` must be at least 32 characters** and is checked at boot. Generate one
 with `openssl rand -hex 32`. Bucket-scoped tokens in `config/tokens.json` are
-held to the same floor.
+held to the same floor. Edit that file with `make tokens` (see the README,
+"Bucket-scoped tokens") rather than by hand: a file that fails validation stops
+the service at its next restart, and the tool refuses to write one.
 
 **In the reverse proxy in front of this service**, do not set
 `proxy_ignore_headers Cache-Control`. The service marks a degraded resize

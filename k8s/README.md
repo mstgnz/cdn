@@ -59,12 +59,17 @@ A bucket-scoped token authorizes writes to exactly one bucket and is sent as
 key of `cdn-secrets`, which `deployment.yaml` projects into the pod as
 `/app/config/tokens.json`.
 
-```bash
-cp ../config/tokens.template.json tokens.json
-openssl rand -hex 32          # one token per bucket
-$EDITOR tokens.json
+Build the file with the `tokens` command (`go run ../cmd/tokens`, or
+`/app/tokens` in the image), which applies the rules boot applies and prints each
+new credential once:
 
-base64 -w0 tokens.json        # macOS: base64 -i tokens.json
+```bash
+# Keep the file in ../config/: only token files there are git- and docker-ignored,
+# and this repository is public. A tokens.json in k8s/ would be committed.
+go run ../cmd/tokens -file ../config/tokens.json add -bucket tedarik -label "supply app"
+go run ../cmd/tokens -file ../config/tokens.json list
+
+base64 -w0 ../config/tokens.json   # macOS: base64 -i ../config/tokens.json
 # paste the result as the tokens_json value in secrets.yaml
 kubectl apply -f secrets.yaml
 ```

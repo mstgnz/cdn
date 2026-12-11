@@ -122,18 +122,39 @@ func LoadBucketTokens(path string) (int, error) {
 		return 0, fmt.Errorf("read bucket token file %q: %w", path, err)
 	}
 
+	loaded, err := parseBucketTokens(path, raw)
+	if err != nil {
+		return 0, err
+	}
+
+	bucketTokens = loaded
+	return len(loaded), nil
+}
+
+// ValidateTokenFile applies the boot-time rules to raw file content and returns
+// how many entries it defines. cmd/tokens calls it before and after every edit,
+// so the tool can never write a file that would stop the service from booting.
+// path only labels the error messages.
+func ValidateTokenFile(path string, raw []byte) (int, error) {
+	loaded, err := parseBucketTokens(path, raw)
+	return len(loaded), err
+}
+
+// parseBucketTokens is the single definition of a valid token file, shared by
+// the boot loader and cmd/tokens. Errors never contain a secret.
+func parseBucketTokens(path string, raw []byte) (map[string]bucketCredential, error) {
 	// An empty file is zero definitions, not a broken one. `touch
 	// config/tokens.json`, or a file emptied while rotating credentials, says
 	// there are no scoped tokens yet; there is nothing else it could mean. It is
 	// only once the file has content that failing to read it becomes dangerous,
 	// because then definitions may exist that the operator believes are active.
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return 0, nil
+		return map[string]bucketCredential{}, nil
 	}
 
 	var cfg TokenConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return 0, fmt.Errorf("parse bucket token file %q: %w", path, err)
+		return nil, fmt.Errorf("parse bucket token file %q: %w", path, err)
 	}
 
 	loaded := make(map[string]bucketCredential, len(cfg.Buckets))
@@ -142,13 +163,13 @@ func LoadBucketTokens(path string) (int, error) {
 		secret := strings.TrimSpace(entry.Token)
 
 		if err := bucket.Validate(name); err != nil {
-			return 0, fmt.Errorf("bucket token file %q entry %d: %w", path, idx, err)
+			return nil, fmt.Errorf("bucket token file %q entry %d: %w", path, idx, err)
 		}
 		if len(secret) < MinBucketTokenLength {
-			return 0, fmt.Errorf("bucket token file %q entry %d (bucket %q): token must be at least %d characters", path, idx, name, MinBucketTokenLength)
+			return nil, fmt.Errorf("bucket token file %q entry %d (bucket %q): token must be at least %d characters", path, idx, name, MinBucketTokenLength)
 		}
 		if _, duplicate := loaded[name]; duplicate {
-			return 0, fmt.Errorf("bucket token file %q entry %d: duplicate bucket %q", path, idx, name)
+			return nil, fmt.Errorf("bucket token file %q entry %d: duplicate bucket %q", path, idx, name)
 		}
 
 		// An unparseable timestamp fails the load rather than being treated as
@@ -158,7 +179,7 @@ func LoadBucketTokens(path string) (int, error) {
 		if raw := strings.TrimSpace(entry.ExpiresAt); raw != "" {
 			parsed, parseErr := time.Parse(time.RFC3339, raw)
 			if parseErr != nil {
-				return 0, fmt.Errorf("bucket token file %q entry %d (bucket %q): expires_at must be an RFC 3339 timestamp such as 2026-12-31T00:00:00Z", path, idx, name)
+				return nil, fmt.Errorf("bucket token file %q entry %d (bucket %q): expires_at must be an RFC 3339 timestamp such as 2026-12-31T00:00:00Z", path, idx, name)
 			}
 			expiresAt = parsed
 		}
@@ -168,9 +189,7 @@ func LoadBucketTokens(path string) (int, error) {
 			expiresAt: expiresAt,
 		}
 	}
-
-	bucketTokens = loaded
-	return len(loaded), nil
+	return loaded, nil
 }
 
 // BucketTokenMatches reports whether secret is the configured, unexpired token
