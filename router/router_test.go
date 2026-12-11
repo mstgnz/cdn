@@ -58,7 +58,7 @@ func testRouter(t *testing.T, mutate func(*Deps)) (http.Handler, *atomic.Int32) 
 		AWS:           handler.NewAwsHandler(nil),
 		Minio:         handler.NewMinioHandler(nil),
 		WS:            handler.NewWebSocketHandler(nil),
-		Archive:       handler.NewArchiveHandler(nil),
+		Archive:       handler.NewArchiveHandler(nil, nil),
 		Health:        handler.NewHealthChecker(nil, nil, nil),
 		GlobalLimiter: pass,
 		UploadLimiter: func(next http.Handler) http.Handler {

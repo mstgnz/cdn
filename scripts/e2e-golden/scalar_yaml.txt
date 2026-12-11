@@ -10,7 +10,7 @@
 openapi: 3.0.0
 info:
   title: CDN API Documentation
-  version: 1.14.2
+  version: 1.14.3
   description: |
     CDN Service is a high-performance, cloud-native content delivery solution built with Go. This service combines modern architectural patterns with enterprise-grade features to offer:
 
@@ -440,6 +440,8 @@ paths:
           description: File not found
         "500":
           description: The file could not be deleted; it is kept, retry the request
+        "503":
+          description: MinIO did not answer the bucket check; nothing was deleted, retry the request
   /{bucket}/w:{width}/h:{height}/{path}:
     get:
       summary: Get resized image
@@ -566,6 +568,8 @@ paths:
           description: Bucket-scoped token used for a different bucket
         "500":
           description: Internal server error
+        "503":
+          description: MinIO did not answer the bucket check; nothing was deleted, retry the request
   /upload-url:
     post:
       summary: Upload file from URL
@@ -754,13 +758,16 @@ paths:
                           type: string
                           description: >-
                             already_archived and not_found are definite answers
-                            from both tiers. A tier that could not answer gives
-                            failed, which is safe to retry.
+                            from both tiers. invalid is a reference that can
+                            never name an object here; do not retry it. A tier
+                            that could not answer gives failed, which is safe to
+                            retry.
                           enum:
                             - archived
                             - archived_kept
                             - already_archived
                             - not_found
+                            - invalid
                             - failed
                         size:
                           type: integer
@@ -778,17 +785,19 @@ paths:
                         type: integer
                       not_found:
                         type: integer
+                      invalid:
+                        type: integer
                       failed:
                         type: integer
                       bytes_freed:
                         type: integer
                         format: int64
         "400":
-          description: Invalid body, missing bucket, or batch larger than MAX_BATCH_FILES
+          description: Invalid body, no bucket given, a bucket MinIO does not have, or batch larger than MAX_BATCH_FILES
         "403":
           description: Bucket-scoped token naming a different bucket
         "503":
-          description: No archive is configured on this deployment
+          description: No archive is configured on this deployment, or MinIO did not answer the bucket check
   /health:
     get:
       summary: Health check
@@ -905,13 +914,6 @@ paths:
       # cannot set an Authorization header on a WebSocket handshake.
       security:
         - TokenQuery: []
-      parameters:
-        - name: token
-          in: query
-          required: true
-          description: Auth token (same value as the Bearer TOKEN)
-          schema:
-            type: string
       responses:
         "101":
           description: WebSocket connection successful

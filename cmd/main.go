@@ -164,7 +164,7 @@ func main() {
 	// stored timestamps describe the migration, not the content, so age tells the
 	// server nothing about when a file stopped being needed locally.
 	tiering := service.NewTiering(objectStore, archive)
-	archiveHandler = handler.NewArchiveHandler(tiering)
+	archiveHandler = handler.NewArchiveHandler(tiering, minioClient)
 
 	// Initialize cache service.
 	//

@@ -3,7 +3,7 @@ title: Cold Storage Archive
 audience: public
 status: active
 owner: mesut
-updated: 2026-12-10
+updated: 2026-12-11
 lang: en
 ---
 
@@ -280,11 +280,14 @@ copy first, then the MinIO copy. The order matters. If S3 refuses, the request
 answers 500 and nothing is removed, so the file is not left in S3 where the read
 fallback would keep serving it. The `aws_delete` parameter is ignored. The S3
 delete and the MinIO delete of one object share a 75-second deadline. The bucket
-check before them does not, so a MinIO that stops answering can still hold a
-DELETE. With one S3 bucket per MinIO bucket (`ARCHIVE_BUCKET` empty), a MinIO
-bucket with no S3 namesake had nothing archived: its deletes skip S3 and log
-`archive delete skipped` at warn level with the S3 bucket. With `ARCHIVE_BUCKET`
-set, a missing archive bucket is a misconfiguration and every delete answers 500.
+check before them has its own 10 seconds; a MinIO that does not answer it gets
+`503` and nothing is deleted. With one S3 bucket per MinIO bucket
+(`ARCHIVE_BUCKET` empty), a MinIO bucket with no S3 namesake had nothing
+archived: its deletes skip S3 and log `archive delete skipped` at warn level
+with the S3 bucket, and a read of a missing object there is a definite miss. With
+`ARCHIVE_BUCKET` set, a missing archive bucket is a misconfiguration: every delete
+answers 500, and a read that misses locally gets the placeholder with
+`Cache-Control: no-store`.
 
 Things to know before enabling it:
 

@@ -265,7 +265,8 @@ func (a *archive) Enabled() bool { return a.enabled }
 // be read back out of it, because narrowing the scope must not be able to break
 // URLs for objects archived and evicted while the bucket was still included. The
 // cost of that choice is one failed archive lookup per miss in an unarchived
-// bucket, which the 404 caching in front of this absorbs.
+// bucket, which the cached placeholder in front of this absorbs (a definite miss
+// only; an unanswered lookup is sent no-store).
 func (a *archive) InScope(bucket string) bool {
 	if !a.enabled {
 		return false
@@ -319,7 +320,8 @@ func (a *archive) Open(ctx context.Context, bucket, object string) (io.ReadClose
 	s3Bucket, s3Key := a.resolve(bucket, object)
 	out, err := a.aws.S3GetObject(ctx, s3Bucket, s3Key)
 	if err != nil {
-		if isNotFound(err) {
+		// Parity only, as in Remove: a bucket with no S3 namesake had nothing archived.
+		if isNotFound(err) || (a.bucket == "" && hasErrorCode(err, "NoSuchBucket")) {
 			return nil, 0, ErrArchiveNotFound
 		}
 		return nil, 0, fmt.Errorf("archive open %q: %w", s3Bucket+"/"+s3Key, err)

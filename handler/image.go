@@ -343,15 +343,22 @@ func (i image) GetImage(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	if found, err := i.minioClient.BucketExists(ctx, bucket); !found || err != nil {
+	found, err := bucketExists(ctx, i.minioClient, bucket)
+	if err != nil {
+		return sendUnavailablePlaceholder(w, r)
+	}
+	if !found {
 		return sendPlaceholder(w, r)
 	}
 
 	// MinIO holds the recent window, the archive holds everything. An object the
 	// retention job has already removed locally is still served from here.
 	body, size, err := i.openObject(ctx, bucket, objectName)
-	if err != nil {
+	if errors.Is(err, errObjectMissing) {
 		return sendPlaceholder(w, r)
+	}
+	if err != nil {
+		return sendUnavailablePlaceholder(w, r)
 	}
 
 	// SVG needs its type declared rather than sniffed. http.DetectContentType
@@ -386,7 +393,10 @@ func (i image) GetImage(w http.ResponseWriter, r *http.Request) error {
 	if resize {
 		defer body.Close()
 
-		getByte := service.StreamToByte(body)
+		getByte, readErr := io.ReadAll(body)
+		if readErr != nil {
+			return sendUnavailablePlaceholder(w, r)
+		}
 		if len(getByte) == 0 {
 			return sendPlaceholder(w, r)
 		}
@@ -435,7 +445,7 @@ func (i image) GetImage(w http.ResponseWriter, r *http.Request) error {
 	n, readErr := io.ReadFull(body, head)
 	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
 		_ = body.Close()
-		return sendPlaceholder(w, r)
+		return sendUnavailablePlaceholder(w, r)
 	}
 	head = head[:n]
 
@@ -455,6 +465,14 @@ func sendPlaceholder(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// sendUnavailablePlaceholder answers a read storage could not complete: the same
+// placeholder, but no-store. Cached, it would stand in for a file that exists,
+// for days in nginx and a month in browsers (cdn.conf honours no-store).
+func sendUnavailablePlaceholder(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Cache-Control", "no-store")
+	return sendPlaceholder(w, r)
+}
+
 // openObject returns the object's contents from whichever tier still holds it.
 //
 // MinIO is tried first and answers almost every request; the archive is the
@@ -465,28 +483,43 @@ func sendPlaceholder(w http.ResponseWriter, r *http.Request) error {
 //
 // The bucket-existence check in the caller still applies, so this never reaches
 // for the archive on behalf of a bucket MinIO does not have. Requests for keys
-// that never existed do cost one failed archive lookup each; the 404 caching in
-// nginx.conf is what keeps a scanner from turning that into a bill.
+// that never existed do cost one failed archive lookup each; caching the
+// placeholder for a definite miss (cdn.conf) is what keeps a scanner from
+// turning that into a bill. errObjectUnavailable answers are never cached.
 func (i image) openObject(ctx context.Context, bucket, objectName string) (io.ReadCloser, int64, error) {
+	// GetObject fails only on its own argument checks, a definite answer; the
+	// request itself waits for Stat.
+	localMissing := true
 	object, err := i.minioClient.GetObject(ctx, bucket, objectName, minio.GetObjectOptions{})
 	if err == nil {
 		// minio-go defers the request until the object is first used, so a
 		// missing key surfaces at Stat rather than at GetObject.
-		if stat, statErr := object.Stat(); statErr == nil && stat.Size > 0 {
+		stat, statErr := object.Stat()
+		if statErr == nil && stat.Size > 0 {
 			return object, stat.Size, nil
 		}
 		_ = object.Close()
+		// An empty object counts as missing, as before; any other error leaves it open.
+		localMissing = statErr == nil || service.IsNoSuchKey(statErr)
 	}
 
 	if i.archive == nil || !i.archive.Enabled() {
-		return nil, 0, errObjectMissing
+		if localMissing {
+			return nil, 0, errObjectMissing
+		}
+		return nil, 0, errObjectUnavailable
 	}
 
+	// Asked even when MinIO did not answer: the archive may still serve the file.
 	rc, size, archiveErr := i.archive.Open(ctx, bucket, objectName)
-	if archiveErr != nil {
+	switch {
+	case archiveErr == nil:
+		return rc, size, nil
+	case localMissing && errors.Is(archiveErr, service.ErrArchiveNotFound):
 		return nil, 0, errObjectMissing
+	default:
+		return nil, 0, errObjectUnavailable
 	}
-	return rc, size, nil
 }
 
 // inertContentType downgrades any sniffed type a browser would execute.
@@ -522,6 +555,10 @@ func inertContentType(sniffed string) string {
 // into the notfound placeholder; the distinction between "never existed" and
 // "gone from both" is not one a public read endpoint should expose.
 var errObjectMissing = errors.New("object not found in storage or archive")
+
+// errObjectUnavailable means a tier gave no definite answer, so the object may
+// exist; the handler answers it with a placeholder nothing may cache.
+var errObjectUnavailable = errors.New("object storage did not answer")
 
 // streamCloser couples the reader handed to SendStream with the underlying
 // closer, so closing the response stream also closes the MinIO object.
@@ -559,9 +596,9 @@ func (i image) UploadImage(w http.ResponseWriter, r *http.Request) error {
 	// (false, nil) for a genuinely missing bucket, so create when !exists (the
 	// previous `err != nil && !exists` never created a missing bucket and the
 	// later PutObject failed with "bucket does not exist").
-	exists, err := i.minioClient.BucketExists(ctx, bucket)
+	exists, err := bucketExists(ctx, i.minioClient, bucket)
 	if err != nil {
-		return refuseUpload(w, r, bucket, "bucket_check_failed", err, "bucket check failed: "+err.Error(), nil)
+		return refuseUpload(w, r, bucket, "bucket_check_failed", err, errBucketCheckFailed, nil)
 	}
 	if !exists {
 		// Only a genuinely new bucket is name-checked. Buckets that already exist
@@ -744,9 +781,9 @@ func (i image) UploadWithUrl(w http.ResponseWriter, r *http.Request) error {
 
 	// Check to see if the bucket already exists (create when genuinely missing;
 	// BucketExists returns (false, nil) in that case).
-	exists, err := i.minioClient.BucketExists(ctx, req.Bucket)
+	exists, err := bucketExists(ctx, i.minioClient, req.Bucket)
 	if err != nil {
-		return refuseUpload(w, r, req.Bucket, "bucket_check_failed", err, "bucket check failed: "+err.Error(), nil)
+		return refuseUpload(w, r, req.Bucket, "bucket_check_failed", err, errBucketCheckFailed, nil)
 	}
 	if !exists {
 		// See UploadImage: the name rule applies to bucket creation only.
@@ -868,8 +905,12 @@ func (i image) DeleteImage(w http.ResponseWriter, r *http.Request) error {
 		return service.Response(w, http.StatusBadRequest, false, "invalid object key", nil)
 	}
 
-	// Check if the bucket exists on Minio
-	if found, _ := i.minioClient.BucketExists(ctx, bucket); !found {
+	found, err := bucketExists(ctx, i.minioClient, bucket)
+	if err != nil {
+		log.Printf("delete in %q: bucket check: %v", bucket, err)
+		return storageUnavailable(w)
+	}
+	if !found {
 		return service.Response(w, http.StatusBadRequest, false, "Bucket Not Found On Minio!", "")
 	}
 
@@ -1018,9 +1059,12 @@ func (i *image) BatchUpload(w http.ResponseWriter, r *http.Request) error {
 	optimize := form.Value["optimize"] != nil && form.Value["optimize"][0] == "true"
 
 	// Check bucket existence
-	exists, err := i.minioClient.BucketExists(context.Background(), bucketName)
-	if err != nil || !exists {
-		return refuseUpload(w, r, bucketName, "bucket_not_found", err, "Bucket not found", nil)
+	exists, err := bucketExists(context.Background(), i.minioClient, bucketName)
+	if err != nil {
+		return refuseUpload(w, r, bucketName, "bucket_check_failed", err, errBucketCheckFailed, nil)
+	}
+	if !exists {
+		return refuseUpload(w, r, bucketName, "bucket_not_found", nil, "Bucket not found", nil)
 	}
 
 	// See UploadImage on why the archive bucket is no longer a precondition.
@@ -1203,9 +1247,12 @@ func (i *image) BatchDelete(w http.ResponseWriter, r *http.Request) error {
 		return service.Response(w, http.StatusBadRequest, false, fmt.Sprintf("Too many files in one batch (max %d)", maxBatch), nil)
 	}
 
-	// Check bucket existence
-	exists, err := i.minioClient.BucketExists(context.Background(), req.Bucket)
-	if err != nil || !exists {
+	exists, err := bucketExists(context.Background(), i.minioClient, req.Bucket)
+	if err != nil {
+		log.Printf("batch delete in %q: bucket check: %v", req.Bucket, err)
+		return storageUnavailable(w)
+	}
+	if !exists {
 		return service.Response(w, http.StatusBadRequest, false, "Bucket not found", nil)
 	}
 

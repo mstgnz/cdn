@@ -179,7 +179,11 @@ Parameters:
 - `height`: Image height (optional)
 - `*`: Image path
 
-Response: Image file or error message
+Response: the file. A missing bucket or object answers `200` with the
+placeholder image, never `404`. When MinIO or the archive does not give a
+definite answer (no answer within 10 seconds for the bucket check, an error, a
+failed read) the same placeholder carries `Cache-Control: no-store`, so no cache
+keeps it in place of a file that exists.
 
 #### Upload Image
 
@@ -310,6 +314,10 @@ fails the response is `500` with `File could not be deleted` and both copies are
 kept, so a retry is safe. `aws_delete` is ignored. See
 [Cold Storage Archive](archive.md#deleting).
 
+A bucket MinIO says does not exist is `400` with `Bucket Not Found On Minio!`.
+When MinIO does not answer the bucket check within 10 seconds the response is
+`503` with `Storage is not answering, retry later`, and nothing was deleted.
+
 Response: Standard success response
 
 #### Batch Delete
@@ -336,7 +344,8 @@ Each file is deleted like [Delete Image](#delete-image): archived copy first,
 then the MinIO copy. `aws_delete` is accepted and ignored. A failed item carries
 `error`: `invalid object key` for a path that could reach outside the bucket
 (`..` segments, empty), `File could not be deleted` for anything else; the cause
-is in the server log only.
+is in the server log only. A missing bucket is `400` with `Bucket not found`; a
+bucket check MinIO does not answer is `503`, as for a single delete.
 
 Response:
 
@@ -444,7 +453,7 @@ Response, per file and in summary:
     { "file": "2024/01/30/image.jpg", "object": "2024/01/30/image.jpg", "status": "archived", "size": 482913 },
     { "file": "https://cdn.example.com/photos/2024/01/30/other.jpg", "object": "2024/01/30/other.jpg", "status": "already_archived" }
   ],
-  "summary": { "archived": 1, "archived_kept": 0, "already_archived": 1, "not_found": 0, "failed": 0, "bytes_freed": 482913 }
+  "summary": { "archived": 1, "archived_kept": 0, "already_archived": 1, "not_found": 0, "invalid": 0, "failed": 0, "bytes_freed": 482913 }
 }
 ```
 
@@ -456,6 +465,7 @@ Statuses:
 | `archived_kept` | In the archive at the right size (copied now or earlier), local copy kept (`evict: false`) |
 | `already_archived` | No local copy any more, and the archive holds it (an earlier call evicted it); nothing to do |
 | `not_found` | Both MinIO and the archive answered that they do not have the object |
+| `invalid` | The reference can never name an object here: empty, another host, another bucket, a `..` segment, or a key over 1024 bytes. `error` says which. Do not retry it |
 | `failed` | Something went wrong, including MinIO or the archive not answering. **The local copy was not touched.** `error` says why; retry the file later |
 
 An object is only ever removed locally after the archive has confirmed a copy of
@@ -464,7 +474,10 @@ served exactly as before. Calling the endpoint again on an already-archived
 object is a no-op, so batches are safe to retry.
 
 Returns `503` when the deployment has no archive configured, rather than
-reporting success for files that were not stored anywhere.
+reporting success for files that were not stored anywhere. The bucket is
+checked once for the whole request: `400` with `Bucket not found` when MinIO
+says it does not exist, `503` with `Storage is not answering, retry later` when
+MinIO does not answer within 10 seconds.
 
 See [Cold Storage Archive](archive.md) for the full lifecycle.
 

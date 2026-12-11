@@ -4,8 +4,43 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.14.3] - 2026-12-11
+
+### Fixed
+
+- **A MinIO that does not answer no longer holds a request, or reads as a
+  missing bucket.** Every bucket check on the request path (read, the three
+  uploads, delete, batch delete, archive) now gives up after 10 seconds; minio-go
+  retried with no deadline, so a hung MinIO held a request for minutes. A delete
+  or batch delete whose bucket check gets no answer now returns `503`
+  `Storage is not answering, retry later`, where it returned `400` "Bucket not
+  found" (batch) or went on to the delete (single). A batch upload in the same
+  case gives the `bucket_check_failed` refusal the other uploads give, not
+  "Bucket not found". A missing bucket keeps its `400`.
+- **A read storage could not answer is no longer cached as "not found".** GET
+  answers a storage error with the placeholder, which nginx keeps for 7 days and
+  browsers for 30, so a short MinIO or archive outage could replace real files
+  for that long. The placeholder now carries `Cache-Control: no-store` whenever
+  a tier gave no definite answer: the bucket check, a MinIO error other than
+  "no such key", an archive error other than "not found", or a failed read. A
+  definite miss is answered and cached exactly as before. Under bucket-name
+  parity (`ARCHIVE_BUCKET` empty), the archive read now treats a bucket with no
+  S3 namesake as "not archived", as the delete already did, so a miss there
+  stays a definite, cacheable one.
+- **`POST /archive` answers `invalid` for a reference that can never work.** An
+  empty reference, another host, another bucket, a `..` segment or a key over
+  1024 bytes was reported `failed`, which callers retry forever. The new status
+  `invalid` (and `summary.invalid`) says not to. The bucket is now checked once
+  per request: `400` `Bucket not found` when MinIO does not have it, `503` when
+  MinIO does not answer, where every file used to come back `failed`.
+
 ### Changed
 
+- The upload refusal for a failed bucket check reads `bucket check failed`,
+  without MinIO's error text, which could quote the storage endpoint.
+- The OpenAPI reference lists the `/ws` token once: the explicit `token` query
+  parameter duplicated the `TokenQuery` scheme, so the generated example sent
+  `?token=&token=...`.
 - **The guides moved to `docs/guides/`.** `docs/api.md`, `archive.md`, `deployment.md`,
   `migration.md`, `testing.md`, `troubleshooting.md`, `mc.md`, `glacier-usage.md`,
   `glacier-cli-usage.md` and the root `glacier-with-cli.md` now live under `docs/guides/`,

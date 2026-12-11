@@ -66,6 +66,8 @@ const (
 	TierNotFound TierOutcome = "not_found"
 	// TierFailed: something went wrong; the local copy was not touched.
 	TierFailed TierOutcome = "failed"
+	// TierInvalid: the reference can never name an object here; retrying is useless.
+	TierInvalid TierOutcome = "invalid"
 )
 
 // TierResult reports one object's fate.

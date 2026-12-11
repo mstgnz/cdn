@@ -46,10 +46,11 @@ type ArchiveHandler interface {
 
 type archiveHandler struct {
 	tiering *service.Tiering
+	buckets bucketChecker
 }
 
-func NewArchiveHandler(tiering *service.Tiering) ArchiveHandler {
-	return &archiveHandler{tiering: tiering}
+func NewArchiveHandler(tiering *service.Tiering, buckets bucketChecker) ArchiveHandler {
+	return &archiveHandler{tiering: tiering, buckets: buckets}
 }
 
 // ArchiveObjects archives a batch of objects and, by default, frees the local
@@ -100,6 +101,18 @@ func (h *archiveHandler) ArchiveObjects(w http.ResponseWriter, r *http.Request) 
 			fmt.Sprintf("Bucket %q is not in the archive scope on this deployment", bucket), nil)
 	}
 
+	// Answered for the whole request: a missing bucket fails every file the same
+	// way, and per file it would read as "failed", which callers retry.
+	found, err := bucketExists(context.Background(), h.buckets, bucket)
+	if err != nil {
+		logger := observability.Logger()
+		logger.Warn().Err(err).Str("bucket", bucket).Msg("archive: bucket check got no answer")
+		return storageUnavailable(w)
+	}
+	if !found {
+		return service.Response(w, http.StatusBadRequest, false, "Bucket not found", nil)
+	}
+
 	evict := true
 	if req.Evict != nil {
 		evict = *req.Evict
@@ -112,6 +125,7 @@ func (h *archiveHandler) ArchiveObjects(w http.ResponseWriter, r *http.Request) 
 		"archived_kept":    0,
 		"already_archived": 0,
 		"not_found":        0,
+		"invalid":          0,
 		"failed":           0,
 		"bytes_freed":      int64(0),
 	}
@@ -159,7 +173,8 @@ func (h *archiveHandler) archiveAll(bucket string, files []string, evict bool) [
 
 			key, err := normalizeObjectKey(file, bucket)
 			if err != nil {
-				entry["status"] = string(service.TierFailed)
+				// The reference itself is wrong, so no retry can change the answer.
+				entry["status"] = string(service.TierInvalid)
 				entry["error"] = err.Error()
 				results[idx] = entry
 				return
@@ -181,6 +196,9 @@ func (h *archiveHandler) archiveAll(bucket string, files []string, evict bool) [
 	wg.Wait()
 	return results
 }
+
+// maxObjectKeyBytes is the S3 key limit, which minio-go enforces client side.
+const maxObjectKeyBytes = 1024
 
 // normalizeObjectKey turns whatever the caller stored into an object key.
 //
@@ -211,6 +229,13 @@ func normalizeObjectKey(raw, bucket string) (string, error) {
 	// reach storage whichever field it arrived in.
 	if service.HasUnsafeObjectKey(value) {
 		return "", fmt.Errorf("invalid object key")
+	}
+
+	// minio-go refuses a longer key before sending it, an error that would
+	// otherwise come back as failed. Invalid UTF-8 cannot arrive: the JSON
+	// decoder has already replaced it.
+	if len(value) > maxObjectKeyBytes {
+		return "", fmt.Errorf("object key longer than %d bytes", maxObjectKeyBytes)
 	}
 
 	return value, nil

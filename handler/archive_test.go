@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -81,6 +82,18 @@ func TestNormalizeObjectKey(t *testing.T) {
 			input:   "   ",
 			bucket:  "bucket-a",
 			wantErr: true,
+		},
+		{
+			name:    "key over 1024 bytes is refused",
+			input:   strings.Repeat("k", 1025),
+			bucket:  "bucket-a",
+			wantErr: true,
+		},
+		{
+			name:   "key of exactly 1024 bytes passes",
+			input:  strings.Repeat("k", 1024),
+			bucket: "bucket-a",
+			want:   strings.Repeat("k", 1024),
 		},
 		{
 			name:    "URL with no key beyond the bucket is refused",

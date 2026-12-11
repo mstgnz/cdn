@@ -528,6 +528,48 @@ func TestArchiveRemoveTreatsAMissingArchiveBucketAsNothingArchived(t *testing.T)
 	}
 }
 
+// Open decides the same way Remove does: under bucket-name parity a local bucket
+// with no S3 namesake had nothing archived, a definite miss GET may cache. With
+// ARCHIVE_BUCKET set, NoSuchBucket is misconfiguration and stays an error, as
+// does any other refusal. Driven through the real SDK for S3's error shape.
+func TestArchiveOpenTreatsAMissingParityBucketAsNotFound(t *testing.T) {
+	cases := []struct {
+		name          string
+		archiveBucket string
+		status        int
+		code          string
+		wantNotFound  bool
+	}{
+		{"no such key", "", http.StatusNotFound, "NoSuchKey", true},
+		{"parity, no namesake", "", http.StatusNotFound, "NoSuchBucket", true},
+		{"parity, access denied", "", http.StatusForbidden, "AccessDenied", false},
+		{"single bucket missing", "unit-test-archive", http.StatusNotFound, "NoSuchBucket", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>`+tc.code+`</Code><Message>unit test</Message></Error>`)
+			}))
+			defer srv.Close()
+
+			enableArchiveEnv(t)
+			t.Setenv("ARCHIVE_BUCKET", tc.archiveBucket)
+			t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+
+			_, _, err := NewArchive(NewAwsService()).Open(context.Background(), "unit-test-bucket", "a.jpg")
+
+			if err == nil {
+				t.Fatalf("Open succeeded on a %s answer", tc.code)
+			}
+			if got := errors.Is(err, ErrArchiveNotFound); got != tc.wantNotFound {
+				t.Fatalf("Open(%s) = %v, want ErrArchiveNotFound %v", tc.code, err, tc.wantNotFound)
+			}
+		})
+	}
+}
+
 // The archive link handed to applications names exactly where Put writes, in both
 // layouts, so it can be used with `aws s3 cp` if the CDN itself is gone.
 func TestArchiveLocationNamesWhereWriteWrites(t *testing.T) {

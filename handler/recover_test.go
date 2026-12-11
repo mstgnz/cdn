@@ -101,7 +101,7 @@ func TestBatchDeleteReportsAPanickingFileAsFailed(t *testing.T) {
 }
 
 func TestArchiveBatchReportsAPanickingFileAsFailed(t *testing.T) {
-	h := NewArchiveHandler(service.NewTiering(panickingStore{}, openArchive{}))
+	h := NewArchiveHandler(service.NewTiering(panickingStore{}, openArchive{}), bucketsExistMinio(t))
 	app := testRouter(func(r chi.Router) {
 		r.Method(http.MethodPost, "/archive", httpx.Handler(h.ArchiveObjects))
 	})
