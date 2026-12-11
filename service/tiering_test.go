@@ -170,6 +170,71 @@ func TestArchiveObjectReportsNotFound(t *testing.T) {
 	}
 }
 
+// A tier that fails to answer leaves the object's state open, so the result is
+// failed: callers treat not_found and already_archived as final and stop asking.
+func TestArchiveObjectFailsWhenATierCannotAnswer(t *testing.T) {
+	errUnreachable := errors.New("dial tcp: connection refused")
+	body := []byte("image bytes")
+
+	cases := []struct {
+		name         string
+		localStatErr error
+		archiveSizes map[string]int64
+		archiveErrs  map[string]error
+		wantErr      error
+	}{
+		{
+			name:         "local store unreachable, archive has no copy",
+			localStatErr: errUnreachable,
+			wantErr:      errUnreachable,
+		},
+		{
+			name:         "local store answers an error other than NoSuchKey",
+			localStatErr: minio.ErrorResponse{Code: "SlowDown", Message: "Please reduce your request rate."},
+		},
+		{
+			name:         "local store unreachable, archive holds a copy",
+			localStatErr: errUnreachable,
+			archiveSizes: map[string]int64{"photos/cat.jpg": int64(len(body))},
+			wantErr:      errUnreachable,
+		},
+		{
+			name:        "local copy gone, archive unreachable",
+			archiveErrs: map[string]error{"photos/cat.jpg": errUnreachable},
+			wantErr:     errUnreachable,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeStore{statErr: tc.localStatErr, contents: map[string][]byte{}}
+			if tc.localStatErr != nil {
+				// Still on disk: only the stat call fails.
+				store.contents["photos/cat.jpg"] = body
+			}
+			archive := &fakeArchive{enabled: true, sizes: tc.archiveSizes, errs: tc.archiveErrs}
+
+			res := newTestTiering(store, archive).ArchiveObject(context.Background(), "photos", "cat.jpg", true)
+
+			if res.Outcome != TierFailed {
+				t.Fatalf("outcome: want %q, got %q (err %v)", TierFailed, res.Outcome, res.Err)
+			}
+			if res.Err == nil {
+				t.Fatal("failed result carries no error")
+			}
+			if tc.wantErr != nil && !errors.Is(res.Err, tc.wantErr) {
+				t.Errorf("error: want it to wrap %v, got %v", tc.wantErr, res.Err)
+			}
+			if len(store.removed) != 0 {
+				t.Errorf("removed a local copy: %v", store.removed)
+			}
+			if len(archive.putBodies) != 0 {
+				t.Errorf("uploaded to the archive: %v", archive.putBodies)
+			}
+		})
+	}
+}
+
 // With no archive configured there is nowhere for the object to go, so the
 // request must fail rather than quietly deleting the only copy.
 func TestArchiveObjectRefusesWithoutArchive(t *testing.T) {

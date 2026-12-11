@@ -743,6 +743,10 @@ paths:
                           description: The resolved object key
                         status:
                           type: string
+                          description: >-
+                            already_archived and not_found are definite answers
+                            from both tiers. A tier that could not answer gives
+                            failed, which is safe to retry.
                           enum:
                             - archived
                             - archived_kept

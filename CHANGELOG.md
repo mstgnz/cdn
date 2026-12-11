@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`POST /archive` no longer reports a final status for an error.** A MinIO
+  error other than "no such key" was read as "not stored locally", and any
+  archive error as "not archived". A short outage therefore answered
+  `not_found`, or `already_archived` for a file still on disk, and callers stop
+  asking about a file after either. Both now need a definite answer from MinIO
+  and the archive; every other error answers `failed`, which is safe to retry.
+
 ## [1.14.1] - 2026-12-10
 
 ### Fixed

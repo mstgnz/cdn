@@ -446,8 +446,8 @@ Statuses:
 | `archived` | In the archive at the right size (copied now, or earlier by the upload mirror), local copy removed |
 | `archived_kept` | In the archive at the right size (copied now or earlier), local copy kept (`evict: false`) |
 | `already_archived` | No local copy any more, and the archive holds it (an earlier call evicted it); nothing to do |
-| `not_found` | Neither tier has the object |
-| `failed` | Something went wrong. **The local copy was not touched.** `error` says why |
+| `not_found` | Both MinIO and the archive answered that they do not have the object |
+| `failed` | Something went wrong, including MinIO or the archive not answering. **The local copy was not touched.** `error` says why; retry the file later |
 
 An object is only ever removed locally after the archive has confirmed a copy of
 the same size. A `failed` result therefore always means the object is still

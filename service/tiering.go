@@ -167,12 +167,23 @@ func (t *Tiering) ArchiveObject(ctx context.Context, bucket, key string, evict b
 
 	info, statErr := t.store.StatObject(ctx, bucket, key, minio.StatObjectOptions{})
 	if statErr != nil {
+		// Only NoSuchKey means nothing is local; any other error leaves that open,
+		// and callers treat not_found and already_archived as final.
+		if !IsNoSuchKey(statErr) {
+			return TierResult{Key: key, Outcome: TierFailed, Err: fmt.Errorf("stat local copy: %w", statErr)}
+		}
+
 		// Nothing locally. That is the expected state for an object evicted by an
 		// earlier call, so confirm the archive still has it before calling it lost.
-		if _, archiveErr := t.archive.Stat(ctx, bucket, key); archiveErr == nil {
+		_, archiveErr := t.archive.Stat(ctx, bucket, key)
+		switch {
+		case archiveErr == nil:
 			return TierResult{Key: key, Outcome: TierAlreadyArchived}
+		case errors.Is(archiveErr, ErrArchiveNotFound):
+			return TierResult{Key: key, Outcome: TierNotFound, Err: statErr}
+		default:
+			return TierResult{Key: key, Outcome: TierFailed, Err: archiveErr}
 		}
-		return TierResult{Key: key, Outcome: TierNotFound, Err: statErr}
 	}
 
 	return t.ArchiveKnownObject(ctx, bucket, key, info.Size, evict)
