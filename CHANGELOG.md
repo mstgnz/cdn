@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.15.1] - 2026-12-25
+
+### Fixed
+
+- **`backfill` no longer drops the rest of a bucket when one MinIO listing request
+  times out.** minio-go does not retry a listing whose response headers take over
+  60 seconds, so a single stall ended that bucket and the run went on to the next
+  one. A broken listing now continues after its last listed key, with up to 10
+  retries in a row and a pause that grows from 5 seconds to a minute; any newly
+  listed object renews the retries. When they run out the run still counts the
+  failure, never says `Complete`, and prints the resume point. HTTP behaviour is
+  unchanged.
+
 ## [1.15.0] - 2026-12-11
 
 ### Added

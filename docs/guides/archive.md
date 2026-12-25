@@ -3,7 +3,7 @@ title: Cold Storage Archive
 audience: public
 status: active
 owner: mesut
-updated: 2026-12-11
+updated: 2026-12-25
 lang: en
 ---
 
@@ -244,6 +244,14 @@ run retries them; in both cases the run exits non-zero and never says
 `Complete`. Use the same `-buckets`, `-since` and `-before` as the run that printed
 the point. A dry run prints `dry-run-resume`: it uploaded nothing, so that point
 continues a dry run and must never be given to an `-apply` run.
+
+**A listing that breaks.** When a MinIO listing request fails, usually because
+MinIO is too slow to answer, `backfill` prints
+`listing <bucket> broke after "<key>", retry 1 of 10 in 5s: <error>` and continues
+after that key, waiting longer each time (up to a minute). Any newly listed object
+renews the ten retries. When they run out, the bucket counts one `failed`, its
+remaining objects are not looked at, the run moves to the next bucket and does not
+end `Complete`; rerun it with the printed `-resume`.
 
 Progress is printed on an interval and the run ends with a summary:
 

@@ -23,6 +23,9 @@
 // destination is unreachable holds it at that bucket's start, so the next run
 // retries them. Either way the run exits non-zero and never reports Complete.
 //
+// A listing that breaks is retried from its last key; one that keeps failing ends
+// that bucket for this run and holds the resume point the same way.
+//
 // Without `-resume` a rerun is still safe, just slower: each object is checked
 // against the archive first, at the cost of one HeadObject per object.
 //
@@ -327,10 +330,6 @@ type runner struct {
 // takes.
 func (b *runner) run(ctx context.Context, bucket, startAfter string, mark *progressMark) bool {
 	s := b.stats
-	listCtx, endListing := context.WithCancel(ctx)
-	defer endListing()
-	objects := b.store.ListObjects(listCtx, bucket, minio.ListObjectsOptions{Recursive: true, StartAfter: startAfter})
-
 	var wg sync.WaitGroup
 	queue := make(chan queued, b.workers*4)
 
@@ -351,38 +350,24 @@ func (b *runner) run(ctx context.Context, bucket, startAfter string, mark *progr
 		}()
 	}
 
-	complete := true
-	for obj := range objects {
+	complete := b.listAll(ctx, bucket, startAfter, mark, func(obj minio.ObjectInfo) bool {
 		if stopped(b.stop) || ctx.Err() != nil {
-			complete = false
-			break
-		}
-		if obj.Err != nil {
-			s.failed.Add(1)
-			fmt.Fprintf(os.Stderr, "FAILED listing %s: %v\n", bucket, obj.Err)
-			mark.stall()
-			continue
+			return false
 		}
 		if !b.dates.contains(obj.LastModified) {
 			s.outside.Add(1)
-			continue
+			return true
 		}
 		if b.limit > 0 && s.scanned.Load() >= b.limit {
-			complete = false
-			break
+			return false
 		}
 		s.scanned.Add(1)
 		queue <- queued{seq: mark.feed(obj.Key), obj: obj}
-	}
+		return true
+	})
 
 	close(queue)
 	wg.Wait()
-
-	// After an early stop the lister still sends its cancellation error before
-	// closing the channel; reading it lets that goroutine end.
-	endListing()
-	for range objects {
-	}
 	return complete && !mark.stalled() && ctx.Err() == nil
 }
 
